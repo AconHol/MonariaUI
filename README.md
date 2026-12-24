@@ -1,11 +1,10 @@
 <div align="center">
 
-# Monaria（本地版）
+# MonariaUI
 
 *Less color. Pure aria.*
 
 一个界面灵感源自**电子纸**、**灰阶液晶**与**段码点阵屏**的 Android 音乐播放器（Kotlin · Jetpack Compose）。  
-本仓库对应 Monaria 的 `local` 分支：包含全部界面、视觉动效与本地播放能力，**不含任何平台登录、账号管理或内置曲库接口**。
 
 [![Latest Release](https://img.shields.io/github/v/release/AconHol/MonariaUI?label=Release&style=flat-square)](https://github.com/AconHol/MonariaUI/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-222222?style=flat-square)](LICENSE)
