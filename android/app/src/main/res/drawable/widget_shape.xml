@@ -1,0 +1,5 @@
+<!-- widget panel; tinted to the theme's paper in code -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#ECEBE6"/>
+    <corners android:radius="@dimen/widget_radius"/>
+</shape>

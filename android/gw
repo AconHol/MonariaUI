@@ -1,0 +1,14 @@
+#!/bin/bash
+# Run as: bash gw <tasks>.  Gradle entry point for this repo: local JDK/SDK, and every cache on the local disk (not the network share).
+set -e
+cd "$(dirname "$0")"
+NAME=$(basename "$(cd .. && pwd)")
+export JAVA_HOME="$HOME/Android/jdk17"
+export ANDROID_HOME="$HOME/Android/sdk"
+export GRADLE_USER_HOME="$HOME/.cache/ink-music-gradle/home"
+[ -f local.properties ] || echo "sdk.dir=$ANDROID_HOME" > local.properties
+# Builds from every checkout (main tree, Codex worktree) queue on one lock and leave no daemon behind:
+# the machine has ~5 GB RAM and two concurrent Gradle builds get OOM-killed.
+mkdir -p "$HOME/.cache/ink-music-build"
+exec flock "$HOME/.cache/ink-music-build/gradle.lock" sh ./gradlew --no-daemon --project-cache-dir "$HOME/.cache/ink-music-build/$NAME/.gradle" \
+  -Pkotlin.project.persistent.dir="$HOME/.cache/ink-music-build/$NAME/.kotlin" "$@"

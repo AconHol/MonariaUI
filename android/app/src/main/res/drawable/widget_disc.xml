@@ -1,0 +1,2 @@
+<!-- the paper disc under the cover tile's play key; tinted to the theme's paper in code -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval"><solid android:color="#ECEBE6"/></shape>

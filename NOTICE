@@ -1,0 +1,4 @@
+Monaria，本地版
+
+自定义音源与 MusicFree 插件的接口、脚本运行环境及第三方库的许可说明见 android/data/lx/NOTICE.md。
+应用不内置、不分发任何第三方音源脚本或插件。

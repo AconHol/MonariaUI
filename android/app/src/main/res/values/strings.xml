@@ -1,0 +1,21 @@
+<resources>
+    <string name="widget_mini_desc">迷你播放条：封面、播放、下一首</string>
+    <string name="widget_bar_desc">播放条：封面、歌名、上一首 / 播放 / 下一首</string>
+    <string name="widget_card_desc">歌词卡片：封面、歌名、当前歌词和播放控制</string>
+    <string name="widget_square_desc">封面方块：大封面和播放键</string>
+    <string name="widget_mini_label">Monaria 迷你</string>
+    <string name="widget_bar_label">Monaria 播放条</string>
+    <string name="widget_card_label">Monaria 歌词卡片</string>
+    <string name="widget_square_label">Monaria 封面</string>
+    <string name="widget_lyrics_label">Monaria 歌词播放器</string>
+    <string name="widget_lyrics_desc">歌词播放器：前后三句歌词、进度和播放控制</string>
+    <string name="widget_rec_label">Monaria 推荐歌单</string>
+    <string name="widget_rec_desc">推荐歌单：当前曲库的推荐歌单或排行榜，点一下打开</string>
+    <string name="widget_rec_title">推荐歌单</string>
+    <string name="widget_idle">没有在播放</string>
+    <string name="widget_no_lyrics">这首歌没有歌词</string>
+    <string name="widget_rec_charts">排行榜</string>
+    <string name="widget_rec_sign_in">来自当前曲库</string>
+    <string name="widget_rec_none">尚未添加曲库</string>
+    <string name="widget_rec_offline">暂时加载不了，点 ↻ 重试</string>
+</resources>

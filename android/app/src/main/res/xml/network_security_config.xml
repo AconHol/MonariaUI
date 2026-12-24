@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sources the user imports may ask for http:// addresses (their own servers, the audio links they hand out), and those
+     can be anywhere. The app's own requests stay https-only all the same: see HttpsOnly, on the client they share. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

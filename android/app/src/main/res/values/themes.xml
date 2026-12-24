@@ -1,0 +1,25 @@
+<resources>
+    <style name="Theme.Ink" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper_a</item>
+    </style>
+    <!-- Splash per screen theme (design-spec 8.6). A is the manifest default; on Android 13+ the activity switches the
+         system splash to the user's theme for the next launch (SplashScreen.setSplashScreenTheme). -->
+    <style name="Theme.Ink.Splash.A" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/paper_a</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_a</item>
+        <item name="windowSplashScreenAnimationDuration">600</item>
+        <item name="postSplashScreenTheme">@style/Theme.Ink</item>
+    </style>
+    <style name="Theme.Ink.Splash.C" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/lcd_c</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_c</item>
+        <item name="windowSplashScreenAnimationDuration">800</item>
+        <item name="postSplashScreenTheme">@style/Theme.Ink</item>
+    </style>
+    <style name="Theme.Ink.Splash.D" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/seg_d</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_d</item>
+        <item name="windowSplashScreenAnimationDuration">880</item>
+        <item name="postSplashScreenTheme">@style/Theme.Ink</item>
+    </style>
+</resources>

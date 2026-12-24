@@ -1,0 +1,420 @@
+package ink.music.ui
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ink.music.core.model.*
+import ink.music.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// v16: 本地音乐, 音源 (洛雪自定义源、MusicFree 插件).
+
+/** The sources songs play from, best first (see localPlaybackOrder). */
+@Composable
+internal fun usedSources(): List<String> {
+    val b = LocalBackend.current
+    val settings by b.settings.settings.collectAsStateWithLifecycle()
+    val scripts by b.sources.scripts.collectAsStateWithLifecycle()
+    val first by b.sources.activeId.collectAsStateWithLifecycle()
+    return remember(settings, scripts, first) { settings.playbackSources(scripts, first) }
+}
+
+/** The best quality to be had of [t] as things are set up. */
+@Composable
+fun bestQuality(t: Track): Quality {
+    if (t.topQuality(true) == t.maxQuality) return t.maxQuality
+    val used = usedSources()
+    val scripts by LocalBackend.current.sources.scripts.collectAsStateWithLifecycle()
+    return t.topQuality(scripts.any { it.id in used && (it.type == SourceType.MUSICFREE || it.canResolve(t)) })
+}
+
+/** Whether [t] can be played now: until every source has been tried for it without success. */
+@Composable
+fun playableNow(t: Track): Boolean =
+    t.id !in LocalBackend.current.settings.versions.unavailable.collectAsStateWithLifecycle().value
+
+/** Whether to mark [t] as members only: never, there is no membership here. (The full app asks what the account may hear.) */
+@Suppress("UNUSED_PARAMETER")
+fun needsMembership(t: Track): Boolean = false
+
+/** Whether [t] can be liked or added to a playlist here: any song can. (The full app asks which account it belongs to.) */
+@Suppress("UNUSED_PARAMETER")
+fun ownTrack(t: Track): Boolean = true
+
+/** The features of the catalog in use (AuthRepository.features): entries it lacks are left out. */
+@Composable
+fun features(): Set<Feature> {
+    val f by LocalBackend.current.auth.features.collectAsStateWithLifecycle()
+    return f
+}
+
+internal fun platformName(p: Platform) = when (p) { Platform.NETEASE -> tx("网易云音乐"); Platform.QQ -> tx("QQ 音乐"); Platform.KUGOU -> tx("酷狗音乐"); Platform.MUSICFREE -> "MusicFree"; Platform.IMPORTED -> tx("导入"); Platform.LOCAL -> tx("本地账号") }
+
+// ---------- 本地音乐 ----------
+
+private val audioPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+
+/** 本地音乐: the songs on the phone, by song, album or artist. */
+@Composable
+fun LocalPage(nav: Nav) {
+    val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val scope = rememberCoroutineScope()
+    val state by b.local.state.collectAsStateWithLifecycle()
+    val playingId = rememberPlayingIdState()
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) scope.launch { b.local.rescan() } }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val swap = rememberPageSwap()
+    var previousTracks by remember { mutableStateOf(emptyList<Track>()) }
+    val tracks = when (val current = state) {
+        is LocalState.Ready -> current.tracks
+        is LocalState.Scanning -> previousTracks
+        LocalState.NeedsPermission -> emptyList()
+    }
+    SideEffect { if (state !is LocalState.Scanning) previousTracks = tracks }
+    val liked by b.user.likedIds.collectAsStateWithLifecycle()
+    val rows = rememberTrackRows(tracks)
+    val albums = remember(tracks) { tracks.groupBy { it.album.id }.values.sortedBy { it.first().album.name.lowercase() } }
+    val albumRows = rememberLeaving(albums) { it.first().album.id }
+    val artists = remember(tracks) {
+        tracks.filter { it.artists.isNotEmpty() }.groupBy { it.artists.first().id }
+            .values.sortedBy { it.first().artistText.lowercase() }
+    }
+    val artistRows = rememberLeaving(artists) { it.first().artists.first().id }
+    val arrived = remember(tracks) { android.os.SystemClock.uptimeMillis() }
+    val ctx = QueueContext(QueueContext.Type.CUSTOM, null, tx("本地音乐"))
+    InkLazyColumn(Modifier.fillMaxSize().pageSwap(swap), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
+        item { PageHeader(nav, tx("本地音乐")) { Box(Modifier.size(38.dp).tap { nav.go(Route.LocalSettings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) } } }
+        item {
+            // the page's state changes in place: no permission → scanning → the songs
+            Refresh(when (state) { LocalState.NeedsPermission -> 0; is LocalState.Scanning -> 1; else -> if (tracks.isEmpty()) 2 else 3 }) { k ->
+                when (k) {
+                    0 -> Column(Modifier.fillMaxWidth().padding(vertical = 24.dp)) {
+                        Txt(tx("读取手机里的音乐"), 16.sp, weight = FontWeight.SemiBold)
+                        Txt(tx("需要访问音频文件的权限。音乐只在本机读取，不会上传。"), 12.sp, color = p.mu, maxLines = 3, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+                        Box(Modifier.border(1.dp, p.fg).tap { ask.launch(audioPermission) }.padding(horizontal = 14.dp, vertical = 7.dp)) { Txt(tx("允许访问"), 13.sp) }
+                    }
+                    1 -> Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LoadingMark()
+                        Refresh((state as? LocalState.Scanning)?.found ?: 0) { Txt(txf("正在扫描，已找到 %d 首", it), 13.sp, color = p.mu) }
+                    }
+                    2 -> Column(Modifier.fillMaxWidth().padding(vertical = 24.dp)) {
+                        Txt(tx("没有找到音乐"), 16.sp, weight = FontWeight.SemiBold)
+                    }
+                    else -> Column {
+                        Row(Modifier.fillMaxWidth().rule(p.fa).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                            listOf(tx("歌曲"), tx("专辑"), tx("歌手")).forEachIndexed { i, l ->
+                                Column(Modifier.tap { if (tab != i) swap.run { tab = i } }) {
+                                    Txt(l, 13.sp, weight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal, color = if (tab == i) p.fg else p.mu, modifier = Modifier.padding(vertical = 6.dp))
+                                    Box(Modifier.height(2.dp).width(40.dp).background(if (tab == i) p.fg else Color.Transparent))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        when (tab) {
+            0 -> {
+                item {
+                    Refresh(tracks.size) { count ->
+                        if (count > 0) Row(
+                            Modifier.fillMaxWidth().padding(vertical = 10.dp).tap {
+                                if (tracks.isNotEmpty()) b.playback.play(tracks, 0, ctx)
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Ic.play, size = 16.dp)
+                            Txt(txf("播放全部 · %d 首", count), 13.sp, weight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                trackList(rows, ctx, playingId, liked, b, scope, tracks, thumb = true, cachedArrivalMs = arrived)
+            }
+            1 -> {
+                items(albumRows, key = { it.key }) { row ->
+                    val first = row.item.first()
+                    val album = first.album
+                    LeavingRow(row) {
+                        Refresh(row.item.size) { count ->
+                            EntityRow(album.coverUrl, album.name, txf("%d 首", count) + " · " + first.artistText) {
+                                if (!row.leaving) nav.go(Route.Album(album.id, album.name))
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                items(artistRows, key = { it.key }) { row ->
+                    val first = row.item.first()
+                    val artist = first.artists.first()
+                    LeavingRow(row) {
+                        Refresh(row.item.size) { count ->
+                            EntityRow(first.album.coverUrl, artist.name, txf("%d 首", count), round = true) {
+                                if (!row.leaving) nav.go(Route.Artist(artist.id, artist.name))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+/** 本地音乐 › 设置: what the scan leaves out, the folders, and the folders granted for lyric files. */
+@Composable
+fun LocalSettingsPage(nav: Nav) {
+    val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val scope = rememberCoroutineScope()
+    val s by b.settings.settings.collectAsStateWithLifecycle()
+    val folders by b.local.folders.collectAsStateWithLifecycle()
+    val trees by b.local.lyricTrees.collectAsStateWithLifecycle()
+    val treeRows = rememberLeaving(trees) { it }
+    val folderRows = rememberLeaving(folders) { it.path }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) scope.launch { b.local.addLyricTree(uri.toString()) } }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    InkLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 6.dp else 0.dp)) {
+        item { PageHeader(nav, tx("本地音乐设置")) }
+        item {
+            SettingRow(tx("忽略短音频"), value = if (s.localMinSec == 0) tx("不过滤") else txf("短于 %d 秒", s.localMinSec)) { nav.go(Route.SettingsChoice("localMin")) }
+            SettingRow(tx("重新扫描")) { scope.launch { b.local.rescan() } }
+            Group(tx("文件夹"))
+            if (folders.isEmpty()) Txt(tx("还没有扫描到文件夹"), 12.sp, color = p.mu, modifier = Modifier.padding(vertical = 10.dp))
+        }
+        items(folderRows, key = { it.key }) { row ->
+            val f = row.item
+            LeavingRow(row) {
+                Refresh(f.trackCount) { count ->
+                    SettingRow(f.path,value = txf("%d 首", count), sw = !f.excluded) {
+                        if (!row.leaving) scope.launch { b.local.setFolderExcluded(f.path, !f.excluded) }
+                    }
+                }
+            }
+        }
+        item {
+            Group(tx("歌词文件夹"))
+        }
+        items(treeRows, key = { it.key }) { row ->
+            val t = row.item
+            LeavingRow(row) { Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).rule(p.fa, dotted = ink.isC), verticalAlignment = Alignment.CenterVertically) {
+                Txt(treeName(t), 14.sp, modifier = Modifier.weight(1f))
+                Box(Modifier.tap { if (!row.leaving) scope.launch { b.local.removeLyricTree(t) } }.padding(horizontal = 10.dp, vertical = 8.dp)) { Txt(tx("移除"), 12.sp, color = p.mu) }
+            } }
+        }
+        item {
+            SettingRow(tx("添加歌词文件夹")) { runCatching { pick.launch(null) }.onFailure { android.widget.Toast.makeText(ctx, tx("无法打开文件夹选择器"), android.widget.Toast.LENGTH_SHORT).show() } }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** A granted tree uri as the folder's name ("primary:Music/Lyrics" → "Music/Lyrics"). */
+private fun treeName(uri: String): String =
+    java.net.URLDecoder.decode(uri.substringAfterLast("/tree/"), "UTF-8").substringAfter(':').ifEmpty { uri }
+
+// ---------- 音源 ----------
+
+@Composable
+internal fun SourcesSection(nav: Nav) {
+    val b = LocalBackend.current
+    val sources = b.sources
+    val settings by b.settings.settings.collectAsStateWithLifecycle()
+    val scripts by sources.scripts.collectAsStateWithLifecycle()
+    val active by sources.activeId.collectAsStateWithLifecycle()
+    SettingRow(tx("音源管理"), value = "") { nav.go(Route.Sources) }
+    Group(tx("曲库"))
+    val catalog = scripts.find { it.id == settings.localSourceId && it.catalogCapable }?.name
+    SettingRow(tx("曲库"), value = catalog ?: tx("未选择")) {
+        nav.go(if (scripts.any { it.catalogCapable }) Route.SettingsChoice("localCatalog") else Route.Sources)
+    }
+    if (scripts.any { it.catalogCapable }) for (charts in listOf(false, true)) {
+        val route = Route.CatalogSources(charts)
+        val names = settings.selectedSources(charts, scripts).let {
+            if (it.size > 1) txf("%d 个来源", it.size) else it.singleOrNull()?.name.orEmpty()
+        }
+        SettingRow(route.title,
+            value = if (settings.sourceKeys(charts).isEmpty()) tx("跟随曲库") else names.ifEmpty { tx("未选择") }) {
+            nav.go(route)
+        }
+    }
+    Group(tx("播放与歌词"))
+    SettingRow(tx("播放来源"), value = "") { nav.go(Route.LocalPlayback) }
+    SettingRow(tx("歌词来源顺序"), value = "") { nav.go(Route.LyricSources) }
+    SettingRow(tx("默认洛雪播放源"), value = scripts.find { it.id == active }?.name ?: tx("未选择")) {
+        nav.go(Route.SettingsChoice("defaultLx"))
+    }
+}
+
+@Composable
+internal fun SourcesPage(nav: Nav) {
+    val ink = LocalInk.current
+    val p = ink.palette
+    val b = LocalBackend.current
+    val scope = rememberCoroutineScope()
+    val scripts by b.sources.scripts.collectAsStateWithLifecycle()
+    val scriptRows = rememberLeaving(scripts) { it.id }
+    var note by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun done(r: Outcome<LxScript>, update: Boolean = false) {
+        busy = false
+        note = when (r) {
+            is Outcome.Success -> if (update) txf("已更新“%s”",r.value.name) else txf("已导入“%s”",r.value.name)
+            is Outcome.Failure -> if (update) tx("更新失败，已保留原音源")
+                else (r.error as? AppError.Unknown)?.cause?.let(::tx) ?: errorText(r.error)
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { busy = true; scope.launch { done(b.sources.importFile(uri.toString())) } } }
+    InkLazyColumn(Modifier.fillMaxSize(),contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad)) {
+        item {
+            PageHeader(nav,tx("音源管理"))
+            Refresh(busy to note) { (working,message) ->
+                if (working) LoadingMark() else if (message != null) Txt(message,12.sp,maxLines=3)
+            }
+        }
+        items(scriptRows,key = { it.key }) { row ->
+            var confirm by remember { mutableStateOf(false) }
+            LeavingRow(row) {
+                Refresh(row.item) { sc ->
+                    Column {
+                        Group(sc.name)
+                        val type = if (sc.type == SourceType.LX) "LX" else "MusicFree"
+                        Txt(listOfNotNull(type,sc.version,sc.author).joinToString(" · "),13.sp,maxLines=2)
+                        val status = when (val st = sc.status) {
+                            LxStatus.Loading -> tx("正在加载…")
+                            LxStatus.Ready -> tx("就绪")
+                            is LxStatus.Failed -> tx("加载失败：") + listOfNotNull(tx(st.message),st.detail).joinToString("\n")
+                        }
+                        Refresh(status) { Txt(it,12.sp,color=p.mu,maxLines=4) }
+                        fun provider(key: String) = when (key) {
+                            "kw" -> tx("酷我音乐")
+                            "mg" -> tx("咪咕音乐")
+                            "wy" -> platformName(Platform.NETEASE)
+                            "tx" -> platformName(Platform.QQ)
+                            "kg" -> platformName(Platform.KUGOU)
+                            else -> tx("本地音乐")
+                        }
+                        // where it works, then what it does there
+                        val capabilities = if (sc.type == SourceType.LX) listOf(
+                            (sc.musicKeys + sc.lyricKeys + sc.pictureKeys).map(::provider).ifEmpty { sc.platforms.map(::platformName) },
+                            listOfNotNull(tx("播放").takeIf { sc.musicKeys.isNotEmpty() },tx("歌词").takeIf { sc.lyricKeys.isNotEmpty() },
+                                tx("封面").takeIf { sc.pictureKeys.isNotEmpty() }))
+                        else listOf(sc.methods.toList())
+                        capabilities.filter { it.isNotEmpty() }.forEach { Txt(it.distinct().joinToString(" · "),12.sp,color=p.mu,maxLines=4) }
+                        sc.updateNote?.let { Txt(it,12.sp,maxLines=3) }
+                        if (sc.status is LxStatus.Failed) SettingRow(tx("重新加载"), enabled = !row.leaving && !busy) {
+                            busy = true
+                            scope.launch { done(b.sources.reload(sc.id)) }
+                        }
+                        SettingRow(tx("启用"), sw=sc.enabled,enabled = !row.leaving && !busy) {
+                            scope.launch { b.sources.setEnabled(sc.id,!sc.enabled) }
+                        }
+                        if (sc.catalogCapable) {
+                            SettingRow(tx("曲库"), value = "", enabled = !row.leaving) {
+                                nav.go(Route.SettingsChoice("localCatalog"))
+                            }
+                        }
+                        if (sc.updateUrl != null) SettingRow(tx("更新音源"), enabled = !row.leaving && !busy) {
+                            busy = true
+                            scope.launch { done(b.sources.update(sc.id),update = true) }
+                        }
+                        SettingRow(tx("调试日志")) { nav.go(Route.SourceLog(sc.id)) }
+                        Refresh(confirm) { ask ->
+                            if (ask) Column {
+                                SettingRow(tx("确认移除音源"), enabled = !row.leaving) { scope.launch { b.sources.remove(sc.id) } }
+                                SettingRow(tx("取消")) { confirm = false }
+                            } else SettingRow(tx("移除"), enabled = !busy) { confirm = true }
+                        }
+                    }
+                }
+            }
+        }
+        item { Column {
+            Refresh(scriptRows.isEmpty()) { empty ->
+                if (empty) Txt(tx("还没有导入音源"), 12.sp, color = p.mu, modifier = Modifier.padding(vertical = 10.dp))
+            }
+            SettingRow(tx("从文件导入")) { if (!busy) pick.launch(arrayOf("*/*")) }
+            ImportLink(busy) { url -> busy = true; scope.launch { done(b.sources.importUrl(url)) } }
+            Txt(tx("应用不内置任何音源。自定义源由第三方编写，在隔离环境中运行，拿不到本机文件；请只导入你信任的脚本，并遵守版权与当地法律。"),
+                11.sp, color = p.mu, maxLines = 4, modifier = Modifier.padding(top = 10.dp))
+            Spacer(Modifier.height(24.dp))
+        } }
+    }
+}
+
+/** An https link to a source script, pasted or typed. */
+@Composable
+internal fun ImportLink(busy: Boolean, playlist: Boolean = false, onImport: (String) -> Unit) {
+    val ink = LocalInk.current; val p = ink.palette
+    var link by remember { mutableStateOf("") }
+    val valid = link.trim().let { if (playlist) it.isNotBlank() else Regex("^https?://.+").matches(it) }
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val hide = rememberHideKeyboard()
+    Row(Modifier.padding(top = 10.dp).fillMaxWidth().height(42.dp).border(1.dp, p.ln).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            if (link.isEmpty()) Txt(if (playlist) tx("分享文字或歌单链接") else tx("音源脚本链接"), 13.sp, color = p.mu)
+            androidx.compose.foundation.text.BasicTextField(link, { link = it }, singleLine = true, textStyle = fieldStyle(13.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(p.fg), modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { hide() }))
+        }
+        Refresh(if (link.isBlank()) 0 else if (busy) 2 else 1) { k ->
+            Box(Modifier.fillMaxHeight().width(84.dp).then(if (k == 1 && valid) Modifier.background(p.fg) else Modifier).tap {
+                when (k) {
+                    0 -> clip.getText()?.text?.let { link = it.trim() }
+                    1 -> if (valid) { hide(); onImport(link.trim()); if (!playlist) link = "" }
+                }
+            }, contentAlignment = Alignment.Center) {
+                Txt(when (k) { 0 -> tx("粘贴"); 2 -> tx("正在导入…"); else -> tx("导入") }, 13.sp, weight = FontWeight.SemiBold,
+                    color = if (k == 1 && valid) p.bg else if (k == 1) p.mu else p.fg)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SourceLogPage(nav: Nav,id: String) {
+    val ink = LocalInk.current
+    val sources = LocalBackend.current.sources
+    val lines by remember(id) { sources.logs(id) }.collectAsStateWithLifecycle()
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    // newest first; a line is known by what it says and how many times that was said before
+    val rows = rememberLeaving(remember(lines) {
+        val seen = HashMap<String,Int>()
+        lines.map { it to seen.merge(it,1,Int::plus)!! }.asReversed()
+    }) { it.first + "#" + it.second }
+    var opened by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(600); opened = true }
+    InkLazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=if (ink.isC) 12.dp else pad)) {
+        item {
+            PageHeader(nav,tx("调试日志"))
+            SettingRow(tx("复制"),enabled=lines.isNotEmpty()) {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(lines.joinToString("\n")))
+            }
+            SettingRow(tx("清空"),enabled=lines.isNotEmpty()) { sources.clearLogs(id) }
+        }
+        items(rows,key={ it.key }) { row ->
+            val appear = remember { opened }
+            LeavingRow(row) { Appear(enabled = appear) {
+                val (time,text) = row.item.first.split(' ',limit = 2).let { it.first() to it.getOrElse(1) { "" } }
+                Row(Modifier.fillMaxWidth().rule(ink.palette.fa,dotted = ink.isC).padding(vertical = 6.dp),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Txt(time,11.sp,color = ink.palette.mu,modifier = Modifier.padding(top = 1.dp))
+                    Txt(text,12.sp,maxLines = 12,weight = if (text.startsWith("error")) FontWeight.SemiBold else FontWeight.Normal,modifier = Modifier.weight(1f))
+                }
+            } }
+        }
+    }
+}

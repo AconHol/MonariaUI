@@ -1,0 +1,359 @@
+
+uniform float2 size;       // the cover's box, px (its top left at 0, 0)
+uniform float cell;        // an ink grain, px
+uniform float band;        // how far in the wear reaches at most, px
+uniform float flow;        // the worn edge's own clock (s)
+uniform float erode;       // how deep it wears (1: normal)
+uniform float softness;    // how wide the soft edge is (1: normal)
+uniform float style;       // 0: a worn edge; 1: a streaming edge (封面粒子: the picture's edge flows out in grains); 2: hard (framed)
+uniform float core;        // streaming: where the picture is whole, px in from the box's edge
+uniform float spread;      // streaming: how wide the edge's flow is, px out from there (past the box's edge a little)
+uniform float stream;      // streaming: how far the edge's grains have flowed out, px
+uniform float2 seeds;      // the wear pattern of the leaving cover (x) and of the shown one (y)
+uniform shader artA;       // the leaving cover, on the box
+uniform shader artB;       // the shown cover
+uniform shader fibre;      // paper fibres (封面质感)
+uniform float surface;     // 1: pigment on paper (colour matrix, the paper's colour and its fibres)
+uniform float4x4 cm;       // the colour matrix (its rows)
+uniform float4 co;         // and its offsets, 0..1
+layout(color) uniform half4 bg;     // the page's paper
+layout(color) uniform half4 paper;  // the paper as the panel shows it (grains sit in it)
+layout(color) uniform half4 tint;   // ink
+uniform float mark;        // 1: pictures keep their colours on this screen (the 254 marker)
+uniform float2 marks;      // which cover can carry the marker (opaque): leaving (x), shown (y)
+uniform float pass;        // 0: colour (SrcOver), 1: marker (DstIn)
+uniform float4 tr;         // x: 0 still, 1 changing, 2 arriving (nothing leaves here); y: seconds in; z: the front's speed (px/s); w: where it starts (px)
+uniform float2 gdir;       // the way the front crosses (unit)
+uniform float4 fall;       // x: the crumbs' acceleration (px/s^2); y: how far they may get along gdir from the middle (px); z: thinning at the end; w: the front's dither (px)
+uniform float room;        // the space round the cover the crumbs fade out in (px)
+uniform float sand;        // 1: 3D 沙盘 (the crumbs fall in depth too)
+uniform float4 fall3;      // 3D 沙盘: the way they fall (xyz: x right, y down, z into the paper; unit); w: the viewing distance (px)
+uniform float corona;      // 1: the cover sheds grains
+uniform float4 frame;      // where they are born (the whole picture's edge), px
+uniform float lead;        // from there to the grains' visible root, px
+uniform float speed;       // how fast they travel out (1: the corona's pace)
+uniform float4 boxGeo;     // its middle and half size
+uniform float4 pre;        // gk, pitch, twoPiOverLanes, baseDens
+uniform float time;
+uniform float reach;
+uniform float lanes;
+uniform float2 lean;
+uniform float leanPow;     // 1.3: the corona's drift
+uniform float2 push;
+
+float h(float2 g) { float3 p3 = fract(float3(g.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float vn(float2 x) {
+    float2 i = floor(x); float2 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h(i), h(i + float2(1, 0)), f.x), mix(h(i + float2(0, 1)), h(i + float2(1, 1)), f.x), f.y);
+}
+half4 none() { return pass > 0.5 ? half4(1.0) : half4(0.0); }
+// a pixel of the picture: its colour, then (marker pass) its alpha alone taken to 254/255
+half4 picture(half4 c, float canMark) {
+    if (pass > 0.5) return (mark > 0.5 && canMark > 0.5 && c.a > 0.99) ? half4(0.996078) : half4(1.0);
+    return c;
+}
+half4 art(float2 p, float which) {
+    half4 c = which < 0.5 ? artA.eval(p) : artB.eval(p);
+    if (surface > 0.5) {
+        float4 u = float4(c);
+        if (u.a > 0.0) u.rgb /= u.a;
+        u = clamp(u * cm + co, 0.0, 1.0);
+        u.rgb *= float3(bg.rgb) * float3(fibre.eval(p).rgb);
+        c = half4(half3(u.rgb * u.a), half(u.a));
+    }
+    return c;
+}
+// Is the cover's ink still on the paper at this grain? Near the edge it wears away: outside [gone] all of it, over
+// [soft] further in less and less, grain by grain (each grain all picture or all page). The sides stay straight and
+// the corners square; patches of grains drift through the soft edge with [flow].
+bool present(float2 p, float seed) {
+    float2 g = floor(p / cell);
+    float2 c = (g + 0.5) * cell;
+    float d = min(min(c.x, size.x - c.x), min(c.y, size.y - c.y));
+    if (d <= 0.0) return false;
+    if (d >= band * (erode * 0.65 + 0.05 + 2.3 * softness)) return true;
+    float2 q = c / (band * 1.7) + seed;
+    float n = 0.62 * vn(q * 0.9 + float2(flow * 0.11, -flow * 0.07)) + 0.38 * vn(q * 2.3 + float2(4.7 - flow * 0.19, flow * 0.13));
+    float gone = band * erode * (0.05 + 0.1 * n);
+    float w = vn(q * 0.55 + float2(9.1 + flow * 0.05, flow * 0.04));
+    float soft = band * softness * (1.35 + 0.3 * w);
+    float k = clamp((d - gone) / soft, 0.0, 1.0);
+    // (a long sparse tail outwards: the last grains of the picture stand alone on the paper)
+    return 0.74 * h(g + seed * 7.0) + 0.26 * vn(g / 3.1 + seed + float2(flow * 0.23, -flow * 0.17)) < pow(k, 1.35);
+}
+// The streaming edge (封面粒子): inside [core] the picture is whole; from there out over [spread] (as wide as the worn
+// edge's soft part, a little of it past the box) it comes apart into grains that flow outwards with [stream], at the
+// pace the corona's grains leave, each carrying the colour of the place it broke off: thick at the whole picture,
+// thinning outwards. The halo beyond is the corona's own (shed), rooted in its outer part, as round a framed cover.
+// x: 1 if the picture is here; yz: where its colour comes from
+float3 streamed(float2 p, float seed) {
+    float dl = p.x; float dr = size.x - p.x; float dt = p.y; float db = size.y - p.y;
+    float d = min(min(dl, dr), min(dt, db));
+    if (d >= core) return float3(1.0, p);
+    // the nearest side: its index, the way in, and where along it
+    float k = 0.0; float2 n = float2(0.0, 1.0); float a = p.x;
+    if (d == db) { k = 1.0; n = float2(0.0, -1.0); }
+    else if (d == dl) { k = 2.0; n = float2(1.0, 0.0); a = p.y; }
+    else if (d == dr) { k = 3.0; n = float2(-1.0, 0.0); a = p.y; }
+    float u = core - d;
+    if (u >= spread) return float3(0.0, p);
+    float2 g = float2(floor(a / cell), floor((u - stream) / cell));
+    float2 id = g + float2(k * 131.0, seed * 7.0);
+    float th = 0.74 * h(id) + 0.26 * vn(g / 3.1 + seed + k * 5.0);
+    if (th >= pow(1.0 - u / spread, 1.35)) return float3(0.0, p);
+    // its colour: from just inside the whole picture, where it broke off
+    float from = core + cell * 3.0 * h(id + 3.7);
+    float2 q = p + n * (from - d);
+    return float3(1.0, clamp(q, float2(0.5), size - 0.5));
+}
+// x: 1 if the cover (with this wear [seed]) has ink here; yz: where its colour comes from
+float3 body(float2 p, float seed) {
+    bool inBox = p.x >= 0.0 && p.y >= 0.0 && p.x < size.x && p.y < size.y;
+    if (style > 1.5) return float3(inBox ? 1.0 : 0.0, p);
+    if (style > 0.5) return streamed(p, seed);
+    return float3(inBox && present(p, seed) ? 1.0 : 0.0, p);
+}
+// the change's front, ragged the same way as the worn edge
+float rag(float u, float seed) {
+    return band * (1.6 * (vn(float2(u / (band * 2.2), seed)) - 0.5) + 0.5 * (vn(float2(u / (band * 0.8), seed + 9.0)) - 0.5));
+}
+// how far behind the front (along gdir) a point is: > 0 not reached yet
+float ahead(float2 p) {
+    float2 rel = p - size * 0.5;
+    float u = dot(rel, float2(gdir.y, -gdir.x));
+    return dot(rel, gdir) - (tr.z * tr.y - tr.w + rag(u, seeds.x));
+}
+// A grain of the leaving cover that broke off when the front passed it and is falling (accelerating along gdir):
+// the grain seen at (u across, v along gdir from the middle), or alpha < 0. Each column of grains falls on its own;
+// for a pixel the grain's start is solved from its fall (two answers: one just let go, one that has dropped far).
+half4 crumb(float u, float v) {
+    float t = tr.y;
+    float c = tr.z;
+    float i = floor(u / cell);
+    float uc = (i + 0.5) * cell;
+    float A = fall.x * (0.75 + 0.5 * h(float2(i, 3.0) + seeds.x));
+    float F = tr.w - rag(uc, seeds.x);
+    float disc = c * c - 2.0 * A * (c * t - F - v);
+    if (disc < 0.0) return half4(-1.0);
+    float sq = sqrt(disc);
+    float2 across = float2(gdir.y, -gdir.x);
+    float keep = (1.0 - smoothstep(fall.y - room, fall.y, v)) * (1.0 - fall.z);
+    for (int r = 0; r < 2; r++) {
+        float tau = (c + (r == 0 ? -sq : sq)) / A;
+        if (tau < 0.0) continue;
+        float j0 = floor((c * (t - tau) - F) / cell);
+        for (int dj = -1; dj <= 1; dj++) {
+            float j = j0 + float(dj);
+            float v0 = (j + 0.5) * cell;
+            float2 id = float2(i, j);
+            float age = t - (v0 + F) / c - 0.05 * h(id + 5.3 + seeds.x);
+            if (age <= 0.0) continue;
+            float dropped = 0.5 * A * age * age;
+            if (abs(v - v0 - dropped) >= 0.5 * cell) continue;
+            // most of the old ink simply goes; what falls thins out as it drops, below the cover and at the end
+            if (h(id + seeds.x * 1.3) > 0.5) continue;
+            if (h(id.yx + 8.1) > keep * (1.0 - dropped / (size.y * 1.6))) continue;
+            float2 src = size * 0.5 + across * uc + gdir * v0;
+            if (src.x < 0.0 || src.y < 0.0 || src.x >= size.x || src.y >= size.y) continue;
+            float3 b = body(src, seeds.x);
+            if (b.x < 0.5) continue;
+            return art(b.yz, 0.0);
+        }
+    }
+    return half4(-1.0);
+}
+// 3D 沙盘: the leaving cover crumbles into its own fine grains (one per [cell]), each let go as the front passes it and
+// falling, faster and faster, the way the phone points (fall3: across the glass and into the paper, or out of it),
+// seen in perspective from in front of the cover's middle. Grains that fall the same way all head straight for one
+// vanishing point on the screen (or away from it, coming out of the paper), each scaled about it by how deep it is: so
+// a grain seen at p started on the ray from that point through p, and how far along it (x, from p) is solved from its
+// fall, as crumb() does for a column (two answers: one just let go, one that has come far). Three kinds of grain fall
+// at their own pace and a little apart in direction (one sinks deeper, one comes up), so the sand spreads out in depth
+// instead of going as a sheet; the nearest grain at a pixel is the one seen. Deep in the paper (or near the eye) and
+// past the room round the cover they thin out and go.
+half4 crumb3(float2 p) {
+    float t = tr.y;
+    float c = tr.z;
+    float2 mid = size * 0.5;
+    float2 across = float2(gdir.y, -gdir.x);
+    float FL = fall3.w;
+    float alongP = dot(p - mid, gdir);
+    float uP = dot(p - mid, across);
+    half4 best = half4(-1.0);
+    float bestK = -1.0;
+    for (int kind = 0; kind < 3; kind++) {
+        float fk = float(kind);
+        float3 f = normalize(fall3.xyz + float3(0.12, -0.08, 0.3) * (1.0 - fk));
+        float A = fall.x * (0.75 + 0.25 * fk);
+        // (depth is foreshortened: in it they go 2.5 times as fast, or sinking into the paper they would hardly move)
+        float fz = f.z * 2.5;
+        fz = abs(fz) < 0.05 ? (fz < 0.0 ? -0.05 : 0.05) : fz;
+        float2 V = mid + f.xy * (FL / fz);
+        float2 rq = p - V;
+        float r = length(rq);
+        if (r < 0.5) continue;
+        float2 e = rq / r;
+        // a grain from p + e x, let go at age = al - beta x ago, is seen at p when gam age^2 = FL x
+        float gam = 0.5 * A * r * fz;
+        float beta = dot(e, gdir) / c;
+        float a2 = gam * beta * beta;
+        for (int root = 0; root < 2; root++) {
+            // solved twice: with the front's rag across from p, then across from where that grain started
+            float R = rag(uP, seeds.x);
+            float x = 0.0;
+            bool ok = false;
+            for (int it = 0; it < 2; it++) {
+                float al = t - (alongP + tr.w - R) / c;
+                float b2 = -(2.0 * gam * al * beta + FL);
+                float c2 = gam * al * al;
+                float disc = b2 * b2 - 4.0 * a2 * c2;
+                ok = disc >= 0.0;
+                if (!ok) break;
+                float sq = sqrt(disc);
+                float qq = -0.5 * (b2 + (b2 < 0.0 ? -sq : sq));
+                if (root == 0) { ok = abs(qq) > 1e-6; x = ok ? c2 / qq : 0.0; }
+                else { ok = abs(a2) > 1e-9; x = ok ? qq / a2 : 0.0; }
+                ok = ok && r + x > 0.0 && abs(x) < size.x * 8.0;
+                if (!ok) break;
+                R = rag(dot(p + e * x - mid, across), seeds.x);
+            }
+            if (!ok) continue;
+            float2 s = p + e * x;
+            // the grain there and its neighbours along the ray
+            for (int j = -1; j <= 1; j++) {
+                float2 g = floor((s + e * (cell * float(j))) / cell);
+                if (floor(h(g + 41.7 + seeds.x) * 3.0) != fk) continue;     // a grain of another kind
+                float2 cc = (g + 0.5) * cell;
+                if (cc.x < 0.0 || cc.y < 0.0 || cc.x >= size.x || cc.y >= size.y) continue;
+                float age = t - (dot(cc - mid, gdir) + tr.w - rag(dot(cc - mid, across), seeds.x)) / c;
+                if (age <= 0.0) continue;
+                float d = 0.5 * A * age * age;
+                float den = FL + fz * d;
+                if (den < FL * 0.4) continue;                               // come out of the paper, too near the eye
+                float k = FL / den;
+                if (k <= bestK) continue;                                   // a nearer grain is already seen here
+                float2 P = V + (cc - V) * k;
+                float hw = max(0.5 * cell * k, 0.5);
+                float2 off = abs(p - P);
+                if (off.x > hw || off.y > hw) continue;
+                // a little of the old ink simply goes; the rest thins out deep in the paper, near the eye, past the
+                // room round the cover and at the end
+                if (h(g + seeds.x * 1.3) > 0.9) continue;
+                float keep = (1.0 - fall.z) * (k < 1.0 ? smoothstep(0.35, 0.8, k) : 1.0 - smoothstep(1.7, 2.4, k));
+                keep *= 1.0 - smoothstep(room * 0.35, room, length(max(abs(P - mid) - mid, float2(0.0))));
+                if (h(g.yx + 8.1) > keep) continue;
+                float3 b = body(cc, seeds.x);
+                if (b.x < 0.5) continue;
+                best = art(b.yz, 0.0); bestK = k;
+            }
+        }
+    }
+    return best;
+}
+// ---- the grains the cover sheds: the framed corona's lanes, leaving from the whole picture's edge ----
+float2 shiftAt(float k) { return lean * pow(k, leanPow) + push * k; }
+float4 laneAt(float2 q) {
+    float2 rel = q - boxGeo.xy;
+    float rho = max(length(rel), 1e-3);
+    float2 u = rel / rho;
+    float te = min(boxGeo.z / max(abs(u.x), 1e-4), boxGeo.w / max(abs(u.y), 1e-4));
+    float a0 = (atan(rel.y, rel.x) / 6.2831853 + 0.5) * lanes;
+    return float4(mod(floor(a0), lanes), fract(a0), rho, te);
+}
+float speedOf(float lane) { return (0.5 + 0.9 * h(float2(lane, 3.0))) * reach * 0.3 * speed; }
+// how far a grain has come from its root, in reaches (the tilt and the jolt act from there on)
+float outAt(float fromBirth) { return clamp((fromBirth - lead) / reach, 0.0, 1.6); }
+float3 grainAt(float lane, float slot, float gk, float pitch) {
+    float ang = ((lane + 0.5) / lanes - 0.5) * 6.2831853;
+    float2 u = float2(cos(ang), sin(ang));
+    float te = min(boxGeo.z / max(abs(u.x), 1e-4), boxGeo.w / max(abs(u.y), 1e-4));
+    float dm = (exp(gk * ((slot + 0.5) * pitch + speedOf(lane) * time)) - 1.0) / gk;
+    float2 jit = (float2(h(float2(lane, slot) + 7.0), h(float2(lane, slot) + 13.0)) - 0.5) * 0.9;
+    return float3(boxGeo.xy + u * (te + dm) + jit + shiftAt(outAt(dm)), dm);
+}
+half4 shed(float2 p) {
+    float d0 = length(p - clamp(p, frame.xy, frame.zw));
+    if (d0 <= 0.0) return none();
+    float gk = pre.x;
+    float pitch = pre.y;
+    float2 q = p - shiftAt(outAt(d0));
+    float4 L = laneAt(q);
+    if (L.z - L.w <= 0.0) return none();
+    float slot = floor((log(1.0 + gk * (L.z - L.w)) / gk - speedOf(L.x) * time) / pitch);
+    float3 G = grainAt(L.x, slot, gk, pitch);
+    q = p - shiftAt(outAt(G.z));
+    L = laneAt(q);
+    float d = L.z - L.w;
+    if (d <= 0.0) return none();
+    float lane = L.x;
+    slot = floor((log(1.0 + gk * d) / gk - speedOf(lane) * time) / pitch);
+    G = grainAt(lane, slot, gk, pitch);
+    float2 g = float2(lane, slot);
+    // counted from the root: thickest there, thinning outwards
+    float dq = length(q - clamp(q, frame.xy - lead, frame.zw + lead));
+    float grow = 1.0 + gk * dq;
+    float rm = min(L.z * pre.z, pitch * (1.0 + gk * d));
+    float cz = max(1.0, min(cell * grow, rm - 1.0));
+    float rr = length(p - G.xy) / (0.5 * cz);
+    if (cz < 3.5) {
+        float k = floor(cz + 0.5);
+        float2 f = floor(p) - floor(G.xy - k * 0.5 + 0.5);
+        if (f.x < 0.0 || f.y < 0.0 || f.x >= k || f.y >= k) return none();
+    } else if (rr > 1.0) return none();
+    float soft = clamp((grow - 1.0) * 1.4, 0.0, 1.0);
+    if (h(floor(p) + 0.37) > mix(1.0, 1.0 - smoothstep(0.24, 1.0, rr), soft)) return none();
+    float life = fract(h(g + 9.0) + time * (0.35 + 0.4 * h(g + 4.0)));
+    float dens = min(0.72, pre.w * (0.9 * exp(-dq / (reach * 0.1)) + 0.28 * exp(-dq / (reach * 0.35))) / (grow * grow));
+    if (h(g) >= dens) return none();
+    float a = (0.6 + 0.35 * h(g + 2.0)) * smoothstep(0.0, 0.12, life) * (1.0 - smoothstep(0.7, 1.0, life));
+    a *= (1.0 - smoothstep(reach * 0.5, reach, dq)) / sqrt(grow);
+    // where it left the picture; during a change, only a part of the cover the front has brought sheds the new one's
+    // colours, a part still ahead sheds the leaving one's (or, where nothing is there yet, nothing at all)
+    float2 e = clamp(boxGeo.xy + (q - boxGeo.xy) / L.z * (L.w + lead), frame.xy - lead + 1.0, frame.zw + lead - 1.0);
+    float which = 1.0;
+    if (tr.x > 0.5 && ahead(e) > 0.0) {
+        if (tr.x > 1.5) return none();
+        which = 0.0;
+    }
+    half3 cc = art(e, which).rgb;
+    half4 col = half4(mix(cc, tint.rgb, 0.18), 1.0);
+    half3 Y = half3(0.299, 0.587, 0.114);
+    float lp = float(dot(paper.rgb, Y));
+    float lc = float(dot(col.rgb, Y));
+    if (abs(lc - lp) < 0.3) {
+        if (lp > 0.5) col.rgb = col.rgb * half(max(lp - 0.3, 0.0) / max(lc, 1e-3));
+        else { float to = min(lp + 0.3, 1.0); col.rgb = mix(col.rgb, half3(1.0), half(clamp((to - lc) / max(1.0 - lc, 1e-3), 0.0, 1.0))); }
+    }
+    col.rgb = mix(cc, col.rgb, half(smoothstep(0.0, reach * 0.4, dq)));
+    if (mark > 0.5 && a > 0.3) return pass > 0.5 ? half4(0.996078) : half4(mix(paper.rgb, col.rgb, half(a)), 1.0);
+    return pass > 0.5 ? half4(1.0) : col * half(a);
+}
+half4 main(float2 p) {
+    if (tr.x > 0.5) {
+        if (tr.x < 1.5) {
+            half4 k;
+            if (sand > 0.5) k = crumb3(p);
+            else {
+                float2 rel = p - size * 0.5;
+                k = crumb(dot(rel, float2(gdir.y, -gdir.x)), dot(rel, gdir));
+            }
+            if (k.a >= 0.0) return picture(k, marks.x);
+        }
+        // (the front's dither: the new cover shows a little ahead of the crumbs, as they fall away at once; 3D 沙盘's
+        // grains are the old cover where they let go, so it goes straight from the one to the other)
+        if (ahead(p) > (sand > 0.5 ? 0.0 : fall.w * h(floor(p / cell) + 17.0 + seeds.y))) {
+            if (tr.x < 1.5) {
+                float3 o = body(p, seeds.x);
+                if (o.x > 0.5) return picture(art(o.yz, 0.0), marks.x);
+            }
+        } else {
+            float3 b = body(p, seeds.y);
+            if (b.x > 0.5) return picture(art(b.yz, 1.0), marks.y);
+        }
+    } else {
+        float3 b = body(p, seeds.y);
+        if (b.x > 0.5) return picture(art(b.yz, 1.0), marks.y);
+    }
+    if (corona > 0.5) return shed(p);
+    return none();
+}

@@ -1,0 +1,12 @@
+<resources>
+    <color name="paper_a">#ECEBE6</color>
+    <color name="ink_a">#191919</color>
+    <color name="lcd_c">#C4C7BF</color>
+    <color name="ink_c">#1E2125</color>
+    <color name="seg_d">#C3C7B8</color>
+    <color name="ink_d">#171A10</color>
+    <color name="accent_d">#C2521D</color>
+    <!-- widget defaults (the picker preview and the first frame, before the theme is applied in code) -->
+    <color name="widget_fg">#191919</color>
+    <color name="widget_mu">#6E6D68</color>
+</resources>

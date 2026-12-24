@@ -1,0 +1,11 @@
+<!--
+  Launcher (Material 3 adaptive icon): 108 dp canvas, everything inside the 66 dp safe zone so any mask (circle,
+  squircle, rounded square) keeps it whole. One bold shape: an ink screen with Monaria's "m" sound wave and a
+  progress bar, all in one 5 dp stroke weight, no hairlines.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="@color/ink_a" android:pathData="M42,28h24a14,14 0 0 1 14,14v24a14,14 0 0 1 -14,14h-24a14,14 0 0 1 -14,-14v-24a14,14 0 0 1 14,-14z"/>
+    <path android:strokeColor="@color/paper_a" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M37,56 H40.5 C43,56 43,40 46.5,40 C50,40 50,56 54,56 C58,56 58,40 61.5,40 C65,40 65,56 67.5,56 H71"/>
+    <path android:strokeColor="@color/paper_a" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M39,67H54"/>
+    <path android:strokeColor="@color/paper_a" android:strokeAlpha="0.35" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M62,67H69"/>
+</vector>

@@ -1,0 +1,5 @@
+<!-- A (e-ink), Material 3 status icon: 24 dp, 2 dp padding, one flat silhouette. A sheet of e-paper with a note cut out. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M6.5,2h11a2.5,2.5 0 0 1 2.5,2.5v15a2.5,2.5 0 0 1 -2.5,2.5h-11a2.5,2.5 0 0 1 -2.5,-2.5v-15a2.5,2.5 0 0 1 2.5,-2.5z M12.6,6H17V8.6H14.2V16A3.2,3.2 0 1 1 12.6,13.3Z"/>
+</vector>

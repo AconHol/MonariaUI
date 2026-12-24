@@ -1,0 +1,21 @@
+<resources>
+    <string name="widget_mini_desc">Mini bar: cover, play, next</string>
+    <string name="widget_bar_desc">Player bar: cover, title, previous / play / next</string>
+    <string name="widget_card_desc">Lyric card: cover, title, current lyric and controls</string>
+    <string name="widget_square_desc">Cover tile: large cover with a play key</string>
+    <string name="widget_mini_label">Monaria mini</string>
+    <string name="widget_bar_label">Monaria bar</string>
+    <string name="widget_card_label">Monaria lyric card</string>
+    <string name="widget_square_label">Monaria cover</string>
+    <string name="widget_lyrics_label">Monaria lyric player</string>
+    <string name="widget_lyrics_desc">Lyric player: three lines of lyrics, progress and controls</string>
+    <string name="widget_rec_label">Monaria playlists</string>
+    <string name="widget_rec_desc">Playlists or charts of the current catalog; tap one to open it</string>
+    <string name="widget_rec_title">Recommended</string>
+    <string name="widget_idle">Nothing playing</string>
+    <string name="widget_no_lyrics">No lyrics for this song</string>
+    <string name="widget_rec_charts">Charts</string>
+    <string name="widget_rec_sign_in">From the current catalog</string>
+    <string name="widget_rec_none">No catalog added yet</string>
+    <string name="widget_rec_offline">Could not load; tap ↻ to retry</string>
+</resources>

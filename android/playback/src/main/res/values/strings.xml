@@ -1,0 +1,12 @@
+<resources>
+    <string name="playback_now_playing">Now playing</string>
+    <string name="playback_like">Like</string>
+    <string name="playback_unlike">Unlike</string>
+    <string name="playback_repeat_all">Repeat all</string>
+    <string name="playback_repeat_one">Repeat one</string>
+    <string name="playback_shuffle">Shuffle</string>
+    <string name="playback_previous">Previous</string>
+    <string name="playback_next">Next</string>
+    <string name="playback_play">Play</string>
+    <string name="playback_pause">Pause</string>
+</resources>

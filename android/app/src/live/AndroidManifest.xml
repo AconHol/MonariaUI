@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:allowBackup="false" android:dataExtractionRules="@xml/live_data_extraction">
+        <provider
+            android:name="ink.music.di.LiveBackendStartup"
+            android:authorities="${applicationId}.live-backend"
+            android:exported="false" />
+    </application>
+</manifest>

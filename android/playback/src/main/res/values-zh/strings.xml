@@ -1,0 +1,12 @@
+<resources>
+    <string name="playback_now_playing">正在播放</string>
+    <string name="playback_like">喜欢</string>
+    <string name="playback_unlike">取消喜欢</string>
+    <string name="playback_repeat_all">列表循环</string>
+    <string name="playback_repeat_one">单曲循环</string>
+    <string name="playback_shuffle">随机播放</string>
+    <string name="playback_previous">上一首</string>
+    <string name="playback_next">下一首</string>
+    <string name="playback_play">播放</string>
+    <string name="playback_pause">暂停</string>
+</resources>

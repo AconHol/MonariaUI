@@ -1,0 +1,6 @@
+<!-- Themed icon (Material 3 monochrome layer): the same screen as a 4 dp outline, the wave and bar inside -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#000000" android:fillType="evenOdd" android:pathData="M42,28h24a14,14 0 0 1 14,14v24a14,14 0 0 1 -14,14h-24a14,14 0 0 1 -14,-14v-24a14,14 0 0 1 14,-14z M42,32h24a10,10 0 0 1 10,10v24a10,10 0 0 1 -10,10h-24a10,10 0 0 1 -10,-10v-24a10,10 0 0 1 10,-10z"/>
+    <path android:strokeColor="#000000" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M39,55 H41.5 C44,55 44,41 47,41 C50,41 50,55 54,55 C58,55 58,41 61,41 C64,41 64,55 66.5,55 H69"/>
+    <path android:strokeColor="#000000" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M41,66H55"/>
+</vector>
