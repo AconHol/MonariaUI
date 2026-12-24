@@ -8,6 +8,7 @@
 本仓库对应 Monaria 的 `local` 分支：包含全部界面、视觉动效与本地播放能力，**不含任何平台登录、账号管理或内置曲库接口**。
 
 [![Latest Release](https://img.shields.io/github/v/release/AconHol/MonariaUI?label=Release&style=flat-square)](https://github.com/AconHol/MonariaUI/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-222222?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B-333333?style=flat-square)](https://github.com/AconHol/MonariaUI/releases/latest)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-555555?style=flat-square)](#构建与目录)
 
@@ -96,5 +97,6 @@ bash android/gw :app:assembleLiveRelease    # 构建 Release 包（推荐日常�
 
 ## 许可与声明
 
+- 本项目源码采用 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 开源协议发布。
 - 自定义音源与 MusicFree 插件接口、脚本运行环境及第三方库说明请参阅 [NOTICE](NOTICE) 与 [android/data/lx/NOTICE.md](android/data/lx/NOTICE.md)。
-- 字体文件采用对应开源字体许可（如 OFL 1.1），详见工程内字体目录说明。
+- 字体文件沿用各自对应的开源字体许可（如 SIL OFL 1.1），详见 `android/ui/theme/licenses/` 与 `android/ui/theme/FONTS.md`。
