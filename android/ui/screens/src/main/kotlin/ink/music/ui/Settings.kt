@@ -422,7 +422,7 @@ fun SettingsSectionPage(nav: Nav, r: Route.SettingsSection) {
                     choiceRow("language")
                     SettingRow(tx("清除播放缓存"), cache?.let { txf("已使用 %.1f MB", it / 1048576.0) }) { scope.launch { runCatching { b.settings.clearCache() }; cache = runCatching { b.settings.cacheSizeBytes() }.getOrNull() } }
                     BackupRows()
-                    SettingRow(tx("调试信息"), tx("音源日志、设备与屏幕信息。")) { nav.go(Route.Debug) }
+                    SettingRow(tx("调试信息"), tx("音源日志、崩溃日志、设备与屏幕信息。")) { nav.go(Route.Debug) }
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -687,6 +687,8 @@ fun DebugPage(nav: Nav) {
                     else -> source
                 })
             }
+            val crashes by CrashLog.records.collectAsStateWithLifecycle()
+            SettingRow(tx("崩溃日志"), value = if (crashes.isEmpty()) tx("暂无") else txf("%d 条", crashes.size)) { nav.go(Route.CrashLogs) }
             val scripts by b.sources.scripts.collectAsStateWithLifecycle()
             Group(tx("音源日志"))
             Refresh(scripts.map { Triple(it.id,it.name,it.status) }) { list ->

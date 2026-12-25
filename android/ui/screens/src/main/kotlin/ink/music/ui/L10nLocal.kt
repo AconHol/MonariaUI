@@ -6,7 +6,7 @@ internal val EN_LOCAL: Map<String, String> = mapOf(
     "音源管理、曲库、播放来源、歌词来源顺序" to "Sources, catalog, playback and lyrics order",
     "播放与歌词" to "Playback and lyrics",
     "语言、播放缓存、备份、调试信息" to "Language, playback cache, backup, debug information",
-    "音源日志、设备与屏幕信息。" to "Source logs, device and screen information.",
+    "音源日志、崩溃日志、设备与屏幕信息。" to "Source logs, crash log, device and screen information.",
     "按创建的先后排列" to "In the order they were created",
     "本地歌词" to "Local lyrics",
     "添加曲库" to "Add a catalog",

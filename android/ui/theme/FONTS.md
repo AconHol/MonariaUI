@@ -4,6 +4,18 @@ All under the SIL Open Font License 1.1 (https://openfontlicense.org); license t
 No app text uses a system font. On Android 10+ the fonts form one fallback chain (`Fonts.kt`); on 8–9 the first font
 of each chain is used and anything it lacks falls back to the system.
 
+**How they are stored.** The large fonts are in the APK as xz parts, `src/main/assets/fonts/`, written by
+`tools/fonts/pack.py` (43.4 MB → 17.2 MB). `BundledFonts.kt` unpacks them once, behind the splash of the first start,
+into `noBackupFilesDir/fonts/` and maps them from there. The bytes are the originals, so nothing drawn changes.
+`index.txt` lists each font's size and the start of its SHA-256. To change or add one:
+
+    python3 tools/fonts/pack.py --unpack <folder>     # the originals, checked
+    python3 tools/fonts/pack.py <folder>              # writes the assets again
+
+An update that changes a font gives it a new file name on the device; the old file is deleted.
+`silkscreen.ttf` and `vt323.ttf` stay in `res/font`, and so does `widget_serif.ttf`: the letters of MONARIA from Noto
+Serif at weight 400 (4 KB), because the paper widget can be drawn before the app has ever been opened.
+
 | File | Source | Covers |
 |---|---|---|
 | `noto_serif_sc_vf.ttf` | Noto Serif SC, google/fonts `ofl/notoserifsc` (variable 200–900, full) | All 20 992 basic CJK, Ext-A (6 592), kana, Latin, CJK punctuation |

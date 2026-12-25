@@ -18,6 +18,7 @@ dependencies {
     api(libs.compose.foundation)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.xz)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
 }

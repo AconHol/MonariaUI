@@ -92,6 +92,10 @@ bash android/gw :app:assembleLiveDebug      # 构建 Debug 包
 bash android/gw :app:assembleLiveRelease    # 构建 Release 包（推荐日常使用，性能更好）
 ```
 
+- 先把 `JAVA_HOME` 指向 JDK 17，`ANDROID_HOME` 指向 Android SDK。
+- 安装包生成在 `~/.cache/ink-music-build/<仓库目录名>/app/outputs/apk/`，用本机的调试签名，不能覆盖安装 Releases 里的版本。
+- Windows 下进入 `android` 目录，运行 `gradlew.bat :app:assembleLiveRelease`。
+
 ---
 
 ## 许可与声明

@@ -3,12 +3,16 @@
 set -e
 cd "$(dirname "$0")"
 NAME=$(basename "$(cd .. && pwd)")
-export JAVA_HOME="$HOME/Android/jdk17"
-export ANDROID_HOME="$HOME/Android/sdk"
-export GRADLE_USER_HOME="$HOME/.cache/ink-music-gradle/home"
+# ~/Android/jdk17 and ~/Android/sdk when they are there, otherwise the JAVA_HOME and ANDROID_HOME of the caller
+if [ -d "$HOME/Android/jdk17" ]; then export JAVA_HOME="$HOME/Android/jdk17"; fi
+if [ -d "$HOME/Android/sdk" ]; then export ANDROID_HOME="$HOME/Android/sdk"; fi
+if [ -z "$ANDROID_HOME" ] && [ ! -f local.properties ]; then echo "Set ANDROID_HOME to your Android SDK (and JAVA_HOME to a JDK 17)." >&2; exit 1; fi
+export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.cache/ink-music-gradle/home}"
 [ -f local.properties ] || echo "sdk.dir=$ANDROID_HOME" > local.properties
 # Builds from every checkout (main tree, Codex worktree) queue on one lock and leave no daemon behind:
 # the machine has ~5 GB RAM and two concurrent Gradle builds get OOM-killed.
 mkdir -p "$HOME/.cache/ink-music-build"
-exec flock "$HOME/.cache/ink-music-build/gradle.lock" sh ./gradlew --no-daemon --project-cache-dir "$HOME/.cache/ink-music-build/$NAME/.gradle" \
+lock="flock $HOME/.cache/ink-music-build/gradle.lock"
+command -v flock >/dev/null || lock=   # macOS has none
+exec $lock sh ./gradlew --no-daemon --project-cache-dir "$HOME/.cache/ink-music-build/$NAME/.gradle" \
   -Pkotlin.project.persistent.dir="$HOME/.cache/ink-music-build/$NAME/.kotlin" "$@"

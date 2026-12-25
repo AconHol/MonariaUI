@@ -24,7 +24,7 @@
 
 ## 3. 字体
 
-不用系统字体，全部打包在 App 里。安卓 10 以上组成一条回退链：Noto Serif SC（全部基本汉字、扩展 A、假名）→ Noto Serif（越南文等拉丁扩展、希腊文、西里尔文）→ Nanum Myeongjo（韩文）→ 泰文、阿拉伯文、希伯来文、天城文 → Noto Emoji（黑白，跟屏幕的墨色一致）→ 符号。像素字体 Fusion Pixel 缺的字也走这条链。详见 `android/ui/theme/FONTS.md`。
+不用系统字体，全部打包在 App 里。安卓 10 以上组成一条回退链：Noto Serif SC（全部基本汉字、扩展 A、假名）→ Noto Serif（越南文等拉丁扩展、希腊文、西里尔文）→ Nanum Myeongjo（韩文）→ 泰文、阿拉伯文、希伯来文、天城文 → Noto Emoji（黑白，跟屏幕的墨色一致）→ 符号。像素字体 Fusion Pixel 缺的字也走这条链。大字体在安装包里是压缩的，第一次启动时在启动画面后面解压一次；没有解压完不进首页，任何时候都不能闪出系统字体。详见 `android/ui/theme/FONTS.md`。
 
 | 用途 | A | C | D |
 |---|---|---|---|

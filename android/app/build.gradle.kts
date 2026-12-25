@@ -14,6 +14,8 @@ android {
         targetSdk = 37
         versionCode = 85
         versionName = "0.28.4"
+        // no phone or tablet runs a 32-bit x86 Android
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     // fake: the UI runs on sample data from :core:testing. live: the real backend.
     flavorDimensions += "backend"
@@ -34,8 +36,8 @@ android {
         }
     }
     buildFeatures { compose = true }
-    // Fonts stay uncompressed in the APK so they are memory-mapped, not inflated (25 MB serif x every weight).
-    androidResources { noCompress += listOf("ttf", "otf") }
+    // The small fonts are memory-mapped from the APK; the large ones are packed already (BundledFonts).
+    androidResources { noCompress += listOf("ttf", "xz") }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 

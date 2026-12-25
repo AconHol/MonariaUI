@@ -18,10 +18,12 @@ import ink.music.core.model.ThemeId
 import ink.music.ui.Backend
 import ink.music.ui.Entrance
 import ink.music.ui.InkMusicApp
+import ink.music.ui.theme.BundledFonts
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -49,10 +51,12 @@ class MainActivity : ComponentActivity() {
 
         // The theme the user had last time. Settings load asynchronously (they start at the defaults), so the splash
         // stays up until they match, or 700 ms at most: the first frame is drawn in the right theme, no flash of A.
+        // At the first start after an install it also covers the unpacking of the fonts (BundledFonts, from InkApp).
         val prefs = getSharedPreferences("ui", MODE_PRIVATE)
         val lastTheme = prefs.getString("theme", ThemeId.A.name)
         val t0 = SystemClock.uptimeMillis()
-        splash.setKeepOnScreenCondition { settings.settings.value.theme.name != lastTheme && SystemClock.uptimeMillis() - t0 < 700 }
+        var fontsReady = BundledFonts.ready(this)
+        splash.setKeepOnScreenCondition { !fontsReady || settings.settings.value.theme.name != lastTheme && SystemClock.uptimeMillis() - t0 < 700 }
 
         // The in-app entrance (BootLayer) waits until the splash is gone; a rotation replays nothing.
         val fresh = savedInstanceState == null
@@ -73,8 +77,6 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
                 p.view.postOnAnimation { p.view.postOnAnimation { p.remove(); Entrance.open() } }
             }
-            // safety net: some launches (from a notification, a widget, etc.) never show a splash
-            window.decorView.postDelayed({ Entrance.open() }, 1500)
         }
 
         val backend = Backend(
@@ -106,8 +108,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (fresh) openFrom(intent)
-        setContent {
-            InkMusicApp(backend, nav = nav, playStartup = fresh, sleepCountdownPreference = sleepCountdownPreference)
+        fun show() {
+            // safety net: some launches (from a notification, a widget, etc.) never show a splash
+            if (fresh) window.decorView.postDelayed({ Entrance.open() }, 1500)
+            setContent {
+                InkMusicApp(backend, nav = nav, playStartup = fresh, sleepCountdownPreference = sleepCountdownPreference)
+            }
+        }
+        if (fontsReady) show() else lifecycleScope.launch {
+            withContext(Dispatchers.IO) { BundledFonts.prepare(applicationContext) }
+            fontsReady = true
+            show()
         }
     }
 

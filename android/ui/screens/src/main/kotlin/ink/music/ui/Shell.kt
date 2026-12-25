@@ -287,6 +287,7 @@ private fun PageBody(nav: Nav, r: Route) = when (r) {
     Route.ListTools -> ListToolsPage(nav)
     Route.ImportPlaylist -> ListToolsPage(nav, importing = true)
     Route.Sources -> SourcesPage(nav); is Route.SourceLog -> SourceLogPage(nav,r.id)
+    Route.CrashLogs -> CrashLogPage(nav); is Route.CrashReport -> CrashReportPage(nav, r.id)
     Route.Local -> LocalPage(nav); Route.LocalSettings -> LocalSettingsPage(nav)
 }
 

@@ -230,11 +230,11 @@ private fun Color.argb() = toArgb()
 private fun mixArgb(a: Color, b: Color, k: Float) = androidx.compose.ui.graphics.lerp(a, b, k).toArgb()
 
 private fun serif(ctx: Context, weight: Int): Typeface {
-    val base = runCatching { androidx.core.content.res.ResourcesCompat.getFont(ctx, ink.music.ui.theme.R.font.noto_serif_sc_vf) }.getOrNull() ?: Typeface.SERIF
+    val base = ink.music.ui.theme.BundledFonts.typeface(ctx, ink.music.ui.theme.BundledFonts.SERIF) ?: Typeface.SERIF
     return if (android.os.Build.VERSION.SDK_INT >= 28) Typeface.create(base, weight, false) else Typeface.create(base, if (weight >= 600) Typeface.BOLD else Typeface.NORMAL)
 }
 private fun pixelFace(ctx: Context): Typeface =
-    runCatching { androidx.core.content.res.ResourcesCompat.getFont(ctx, ink.music.ui.theme.R.font.fusion_pixel_12) }.getOrNull() ?: Typeface.MONOSPACE
+    ink.music.ui.theme.BundledFonts.typeface(ctx, ink.music.ui.theme.BundledFonts.PIXEL) ?: Typeface.MONOSPACE
 
 internal fun cardTextLayout(text: String, paint: TextPaint, width: Int, spacing: Float = 1f, maxLines: Int = 2): StaticLayout =
     StaticLayout.Builder.obtain(text, 0, text.length, paint, width).setAlignment(Layout.Alignment.ALIGN_NORMAL)

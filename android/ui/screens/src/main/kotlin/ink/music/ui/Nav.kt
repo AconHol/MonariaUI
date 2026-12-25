@@ -42,6 +42,8 @@ sealed interface Route {
     data object Local : Route            // v16 本地音乐
     data object Sources : Route
     data class SourceLog(val id: String) : Route
+    data object CrashLogs : Route
+    data class CrashReport(val id: String) : Route
     data object LocalSettings : Route
     data object ListTools : Route
     data object ImportPlaylist : Route
@@ -61,6 +63,7 @@ val Route.title: String get() = when (this) {
     Route.ListTools -> tx("新建歌单")
     Route.ImportPlaylist -> tx("导入歌单")
     Route.Sources -> tx("音源管理"); is Route.SourceLog -> tx("调试日志")
+    Route.CrashLogs -> tx("崩溃日志"); is Route.CrashReport -> tx("崩溃")
     Route.Local -> tx("本地音乐"); Route.LocalSettings -> tx("本地音乐设置")
 }
 

@@ -19,12 +19,21 @@ import javax.inject.Inject
 class InkApp : Application(), SingletonImageLoader.Factory {
     @Inject lateinit var local: javax.inject.Provider<LocalLibrary>
 
+    override fun attachBaseContext(base: android.content.Context) {
+        super.attachBaseContext(base)
+        ink.music.ui.CrashLog.install(this)   // before anything else can fail
+    }
+
     override fun onCreate() {
         super.onCreate()
-        // home-screen widgets follow playback while the process lives (only does anything when one is placed)
         val process = if (android.os.Build.VERSION.SDK_INT >= 28) Application.getProcessName()
             else java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000')
-        if (process == packageName) Widgets.start(this)
+        if (process != packageName) return
+        // the first start after an install: the fonts are unpacked while the splash is up (MainActivity waits for them)
+        ink.music.ui.theme.BundledFonts.start(this) { ink.music.ui.CrashLog.record(this, ink.music.ui.CrashKind.FONTS, it) }
+        ink.music.ui.CrashLog.start(this)
+        // home-screen widgets follow playback while the process lives (only does anything when one is placed)
+        Widgets.start(this)
     }
 
     /** The app's images as before, plus 本地音乐's covers (`monaria-local://art/<id>`, read through LocalLibrary.artwork). */

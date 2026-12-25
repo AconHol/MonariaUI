@@ -20,37 +20,32 @@ import androidx.compose.ui.text.font.FontWeight
  *   -> Nanum Myeongjo (Hangul) -> Noto Serif Thai / Naskh Arabic / Serif Hebrew / Serif Devanagari
  *   -> Noto Emoji (monochrome, it suits these screens) -> Noto Sans Symbols 2 / Symbols.
  *
- * The pixel chain starts with Fusion Pixel 12 px and then uses the same fallbacks.
+ * The files come from [BundledFonts]. The pixel chain starts with Fusion Pixel 12 px and then uses the same fallbacks.
  * Custom fallback chains need Android 10 (API 29); older versions get the first font plus the system fallback.
  */
 internal object FontChains {
     private val cache = HashMap<String, Typeface>()
-    private val buffers = HashMap<Int, java.nio.ByteBuffer>()
+    private val buffers = HashMap<String, java.nio.ByteBuffer>()
 
-    /** The font file mapped once (it is stored uncompressed) and shared by every weight and chain. */
-    private fun buffer(ctx: Context, res: Int): java.nio.ByteBuffer? = buffers[res] ?: runCatching {
-        ctx.resources.openRawResourceFd(res).use { fd ->
-            java.io.FileInputStream(fd.fileDescriptor).channel.use { ch -> ch.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength) }
-        }
-    }.getOrNull()?.also { buffers[res] = it }
+    /** The font file mapped once and shared by every weight and chain. */
+    private fun buffer(ctx: Context, name: String): java.nio.ByteBuffer? = buffers[name] ?: BundledFonts.map(ctx, name)?.also { buffers[name] = it }
 
-    private fun font(ctx: Context, res: Int, weight: Int, axes: String? = null): PlatformFont? = runCatching {
+    private fun font(ctx: Context, name: String, weight: Int, axes: String? = null): PlatformFont? = runCatching {
         if (Build.VERSION.SDK_INT < 29) return null
-        val b = buffer(ctx, res)
-        (if (b != null) PlatformFont.Builder(b.duplicate()) else PlatformFont.Builder(ctx.resources, res))
-            .setWeight(weight.coerceIn(1, 1000)).apply { if (axes != null) setFontVariationSettings(axes) }.build()
+        val b = buffer(ctx, name) ?: return null
+        PlatformFont.Builder(b.duplicate()).setWeight(weight.coerceIn(1, 1000)).apply { if (axes != null) setFontVariationSettings(axes) }.build()
     }.getOrNull()
 
     private fun fallbacks(ctx: Context, w: Int): List<PlatformFont?> = listOf(
-        font(ctx, R.font.noto_serif_latin, w, "'wght' $w"),
-        font(ctx, if (w >= 600) R.font.nanum_myeongjo_bold else R.font.nanum_myeongjo, w),
-        font(ctx, R.font.noto_serif_thai, w, "'wght' $w"),
-        font(ctx, R.font.noto_naskh_arabic, w, "'wght' ${w.coerceAtMost(700)}"),
-        font(ctx, R.font.noto_serif_hebrew, w, "'wght' $w"),
-        font(ctx, R.font.noto_serif_devanagari, w, "'wght' $w"),
-        font(ctx, R.font.noto_emoji, w, "'wght' ${w.coerceIn(300, 700)}"),
-        font(ctx, R.font.noto_symbols2, 400),
-        font(ctx, R.font.noto_symbols, w, "'wght' ${w.coerceIn(100, 900)}"),
+        font(ctx, "noto_serif_latin.ttf", w, "'wght' $w"),
+        font(ctx, if (w >= 600) "nanum_myeongjo_bold.ttf" else "nanum_myeongjo.ttf", w),
+        font(ctx, "noto_serif_thai.ttf", w, "'wght' $w"),
+        font(ctx, "noto_naskh_arabic.ttf", w, "'wght' ${w.coerceAtMost(700)}"),
+        font(ctx, "noto_serif_hebrew.ttf", w, "'wght' $w"),
+        font(ctx, "noto_serif_devanagari.ttf", w, "'wght' $w"),
+        font(ctx, "noto_emoji.ttf", w, "'wght' ${w.coerceIn(300, 700)}"),
+        font(ctx, "noto_symbols2.ttf", 400),
+        font(ctx, "noto_symbols.ttf", w, "'wght' ${w.coerceIn(100, 900)}"),
     )
 
     private fun chain(ctx: Context, first: PlatformFont?, w: Int, rest: List<PlatformFont?>): Typeface? {
@@ -63,21 +58,21 @@ internal object FontChains {
     /** The serif (A) at [w], with every fallback. */
     fun serif(ctx: Context, w: Int): Typeface = synchronized(cache) {
         cache.getOrPut("serif$w") {
-            chain(ctx, font(ctx, R.font.noto_serif_sc_vf, w, "'wght' $w"), w, fallbacks(ctx, w)) ?: legacy(ctx, R.font.noto_serif_sc_vf, w)
+            chain(ctx, font(ctx, BundledFonts.SERIF, w, "'wght' $w"), w, fallbacks(ctx, w)) ?: legacy(ctx, BundledFonts.SERIF, w)
         }
     }
 
     /** The pixel font (C, D): Fusion Pixel first, then the serif chain for anything it lacks. */
     fun pixel(ctx: Context): Typeface = synchronized(cache) {
         cache.getOrPut("pixel") {
-            chain(ctx, font(ctx, R.font.fusion_pixel_12, 400), 400, listOf(font(ctx, R.font.noto_serif_sc_vf, 400, "'wght' 400")) + fallbacks(ctx, 400))
-                ?: legacy(ctx, R.font.fusion_pixel_12, 400)
+            chain(ctx, font(ctx, BundledFonts.PIXEL, 400), 400, listOf(font(ctx, BundledFonts.SERIF, 400, "'wght' 400")) + fallbacks(ctx, 400))
+                ?: legacy(ctx, BundledFonts.PIXEL, 400)
         }
     }
 
     /** Android 8 and 9: the single bundled font, weight applied by the platform. */
-    private fun legacy(ctx: Context, res: Int, w: Int): Typeface {
-        val base = ctx.resources.getFont(res)
+    private fun legacy(ctx: Context, name: String, w: Int): Typeface {
+        val base = BundledFonts.typeface(ctx, name) ?: if (name == BundledFonts.PIXEL) Typeface.MONOSPACE else Typeface.SERIF
         return if (Build.VERSION.SDK_INT >= 28) Typeface.create(base, w, false) else Typeface.create(base, if (w >= 600) Typeface.BOLD else Typeface.NORMAL)
     }
 }

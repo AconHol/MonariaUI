@@ -107,7 +107,7 @@ internal object WidgetArt {
         // the double rule: a firm outer line and a hairline inside it
         c.drawPath(rounded(w, h, r, .7f * s), stroke(ink, 1.3f * s))
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = font(ctx, ThemeR.font.noto_serif_latin); textSize = 6f * s; letterSpacing = .32f; color = 0xFF6E6D68.toInt()
+            typeface = font(ctx, ThemeR.font.widget_serif); textSize = 6f * s; letterSpacing = .32f; color = 0xFF6E6D68.toInt()
         }
         val inner = 3.8f * s
         ruleWithLabel(c, w, h, inner, if (label) "MONARIA" else null, tp) { c.drawPath(rounded(w, h, r, inner), stroke(0xB3191919.toInt(), .6f * s)) }
