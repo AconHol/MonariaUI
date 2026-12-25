@@ -290,7 +290,7 @@ private class Offer(metadata: JsonObject) {
                 if (result.toString().length > 256_000) throw ScriptError(TOO_LARGE)
                 return buildJsonObject {
                     if (result is JsonObject) {
-                        put("lyric", result.text("lyric")?.takeIf { it.isNotBlank() } ?: result.text("lxlyric")?.replace(Regex("<[0-9]+,[0-9]+>"), ""))
+                        put("lyric", result.text("lxlyric")?.takeIf { Regex("<[0-9]+,[0-9]+>").containsMatchIn(it) } ?: result.text("lyric")?.takeIf { it.isNotBlank() } ?: result.text("lxlyric"))
                         put("tlyric", result.text("tlyric"))
                     } else put("lyric", (result as? JsonPrimitive)?.contentOrNull)
                 }

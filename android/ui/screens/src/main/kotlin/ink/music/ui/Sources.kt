@@ -78,22 +78,29 @@ fun LocalPage(nav: Nav) {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) scope.launch { b.local.rescan() } }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val swap = rememberPageSwap()
-    var previousTracks by remember { mutableStateOf(emptyList<Track>()) }
-    val tracks = when (val current = state) {
-        is LocalState.Ready -> current.tracks
-        is LocalState.Scanning -> previousTracks
-        LocalState.NeedsPermission -> emptyList()
-    }
-    SideEffect { if (state !is LocalState.Scanning) previousTracks = tracks }
+    val local = rememberLocal()
+    // the order shown: another one chosen in the drawer changes the page the screen's way
+    val wanted = b.settings.settings.collectAsStateWithLifecycle().value.localSort
+    var sort by remember { mutableStateOf(wanted) }
+    LaunchedEffect(wanted) { if (sort != wanted) swap.run { sort = wanted } }
+    val tracks = remember(local, sort) { local.tracks.inOrder(sort, local.info) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    val shown = remember(tracks, filter) { filterLocal(tracks, local.info, filter) }
     val liked by b.user.likedIds.collectAsStateWithLifecycle()
-    val rows = rememberTrackRows(tracks)
-    val albums = remember(tracks) { tracks.groupBy { it.album.id }.values.sortedBy { it.first().album.name.lowercase() } }
+    val rows = rememberTrackRows(shown, group = sort to filter)
+    val albums = remember(local) { local.tracks.inOrder(LocalSort.ALBUM, local.info).groupBy { it.album.id }.values.toList() }
     val albumRows = rememberLeaving(albums) { it.first().album.id }
-    val artists = remember(tracks) {
-        tracks.filter { it.artists.isNotEmpty() }.groupBy { it.artists.first().id }
-            .values.sortedBy { it.first().artistText.lowercase() }
+    val artists = remember(local) {
+        // (a song of several artists is under each of them)
+        val key = java.text.Collator.getInstance(java.util.Locale.CHINA)
+        local.tracks.flatMap { t -> t.artists.map { it to t } }.groupBy({ it.first.id }) { it }.values
+            .map { it.first().first to it.map { (_, track) -> track } }.sortedWith { x, y -> key.compare(x.first.name, y.first.name) }
     }
-    val artistRows = rememberLeaving(artists) { it.first().artists.first().id }
+    val artistRows = rememberLeaving(artists) { it.first.id }
+    val genres = remember(local) { local.tracks.grouped(LocalGroupKind.GENRE, local.info) }
+    val genreRows = rememberLeaving(genres) { it.key }
+    val folders = remember(local) { local.tracks.grouped(LocalGroupKind.FOLDER, local.info) }
+    val folderRows = rememberLeaving(folders) { it.key }
     val arrived = remember(tracks) { android.os.SystemClock.uptimeMillis() }
     val ctx = QueueContext(QueueContext.Type.CUSTOM, null, tx("本地音乐"))
     InkLazyColumn(Modifier.fillMaxSize().pageSwap(swap), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
@@ -116,7 +123,7 @@ fun LocalPage(nav: Nav) {
                     }
                     else -> Column {
                         Row(Modifier.fillMaxWidth().rule(p.fa).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                            listOf(tx("歌曲"), tx("专辑"), tx("歌手")).forEachIndexed { i, l ->
+                            listOf(tx("歌曲"), tx("专辑"), tx("歌手"), tx("流派"), tx("文件夹")).forEachIndexed { i, l ->
                                 Column(Modifier.tap { if (tab != i) swap.run { tab = i } }) {
                                     Txt(l, 13.sp, weight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal, color = if (tab == i) p.fg else p.mu, modifier = Modifier.padding(vertical = 6.dp))
                                     Box(Modifier.height(2.dp).width(40.dp).background(if (tab == i) p.fg else Color.Transparent))
@@ -130,45 +137,68 @@ fun LocalPage(nav: Nav) {
         when (tab) {
             0 -> {
                 item {
-                    Refresh(tracks.size) { count ->
-                        if (count > 0) Row(
-                            Modifier.fillMaxWidth().padding(vertical = 10.dp).tap {
-                                if (tracks.isNotEmpty()) b.playback.play(tracks, 0, ctx)
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Ic.play, size = 16.dp)
-                            Txt(txf("播放全部 · %d 首", count), 13.sp, weight = FontWeight.SemiBold)
+                    if (tracks.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Refresh(shown.size, Modifier.weight(1f)) { count ->
+                            Row(Modifier.fillMaxWidth().tap { if (shown.isNotEmpty()) b.playback.play(shown, 0, ctx) }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Ic.play, size = 16.dp)
+                                Txt(txf("播放全部 · %d 首", count), 13.sp, weight = FontWeight.SemiBold)
+                            }
+                        }
+                        Refresh(sort) { by ->
+                            Row(Modifier.tap { nav.sheetSort = true }.padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Txt(sortName(by), 12.sp, color = p.mu); Icon(Ic.chevD, size = 14.dp, color = p.mu)
+                            }
                         }
                     }
                 }
-                trackList(rows, ctx, playingId, liked, b, scope, tracks, thumb = true, cachedArrivalMs = arrived)
+                if (tracks.size >= FILTER_FROM) stickyHeader { Box(Modifier.fillMaxWidth().background(p.bg)) { FilterField(filter) { filter = it } } }
+                trackList(rows, ctx, playingId, liked, b, scope, shown, thumb = true, cachedArrivalMs = arrived)
+                if (filter.isNotBlank() && shown.isEmpty()) item { NoMatch(filter) }
             }
             1 -> {
                 items(albumRows, key = { it.key }) { row ->
                     val first = row.item.first()
                     val album = first.album
+                    val about = local.info[first.id]
                     LeavingRow(row) {
-                        Refresh(row.item.size) { count ->
-                            EntityRow(album.coverUrl, album.name, txf("%d 首", count) + " · " + first.artistText) {
+                        Refresh(Triple(row.item.size, about?.albumArtist ?: first.artistText, about?.year)) { (count, by, year) ->
+                            EntityRow(album.coverUrl, album.name, listOfNotNull(txf("%d 首", count), by, year?.toString()).joinToString(" · ")) {
                                 if (!row.leaving) nav.go(Route.Album(album.id, album.name))
                             }
                         }
                     }
                 }
             }
-            else -> {
+            2 -> {
                 items(artistRows, key = { it.key }) { row ->
-                    val first = row.item.first()
-                    val artist = first.artists.first()
+                    val (artist, songs) = row.item
                     LeavingRow(row) {
-                        Refresh(row.item.size) { count ->
-                            EntityRow(first.album.coverUrl, artist.name, txf("%d 首", count), round = true) {
+                        Refresh(songs.size) { count ->
+                            EntityRow(songs.first().album.coverUrl, artist.name, txf("%d 首", count), round = true) {
                                 if (!row.leaving) nav.go(Route.Artist(artist.id, artist.name))
                             }
                         }
                     }
+                }
+            }
+            else -> {
+                val kind = if (tab == 3) LocalGroupKind.GENRE else LocalGroupKind.FOLDER
+                val groups = if (tab == 3) genreRows else folderRows
+                items(groups, key = { it.key }) { row ->
+                    val group = row.item
+                    LeavingRow(row) {
+                        Refresh(group.tracks.size) { count ->
+                            EntityRow(group.tracks.first().album.coverUrl, if (tab == 4) folderName(group.key) else group.key,
+                                listOfNotNull(txf("%d 首", count), folderPath(group.key).takeIf { tab == 4 }).joinToString(" · ")) {
+                                if (!row.leaving) nav.go(Route.LocalGroup(kind, group.key))
+                            }
+                        }
+                    }
+                }
+                if (tab == 3 && tracks.isNotEmpty() && groups.isEmpty()) item {
+                    Txt(tx("这些歌曲没有流派标签"), 12.sp, color = p.mu, modifier = Modifier.padding(vertical = 20.dp))
                 }
             }
         }
@@ -191,6 +221,7 @@ fun LocalSettingsPage(nav: Nav) {
         item { PageHeader(nav, tx("本地音乐设置")) }
         item {
             SettingRow(tx("忽略短音频"), value = if (s.localMinSec == 0) tx("不过滤") else txf("短于 %d 秒", s.localMinSec)) { nav.go(Route.SettingsChoice("localMin")) }
+            SettingRow(tx("回放增益"), value = choices().getValue("gain").label(s)) { nav.go(Route.SettingsChoice("gain")) }
             SettingRow(tx("重新扫描")) { scope.launch { b.local.rescan() } }
             Group(tx("文件夹"))
             if (folders.isEmpty()) Txt(tx("还没有扫描到文件夹"), 12.sp, color = p.mu, modifier = Modifier.padding(vertical = 10.dp))

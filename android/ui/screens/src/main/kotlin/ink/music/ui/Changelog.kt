@@ -14,6 +14,31 @@ class Release(val version: String, val date: String, val zh: List<String>, val e
 
 /** Every release, newest first. Add an entry (and bump versionCode / versionName in app/build.gradle.kts) each update. */
 val CHANGELOG = listOf(
+    Release("0.28.5", "2026-12-25", listOf(
+        "自定义音源与 LRCLIB 提供逐字歌词时，将优先采用。",
+        "本地歌曲新增逐字歌词：歌词文件与歌曲内嵌歌词均支持 TTML、QRC、KRC、YRC、LYS、SPL、增强 LRC 与 ASS 等逐字格式；较长单词的填色进度更贴合演唱。",
+        "本地音乐新增读取歌曲文件中的流派、年份、碟号与曲目号、作词、作曲、专辑歌手等信息，并新增流派与文件夹分类、排序、查找和歌曲信息页。",
+        "新增回放增益，可依据歌曲标签平衡本地歌曲之间的音量，默认关闭。",
+        "歌词卡片支持本地歌曲与插件歌曲。",
+        "支持与动态壁纸 Moongate 联动，显示正在播放的歌曲、封面、进度与歌词。",
+        "MusicFree 插件歌曲可直接通过洛雪音源获取对应歌词，匹配更加准确。",
+        "修复部分英文歌词在单词中间换行的问题，在线歌词与本地歌词均已处理。",
+        "修复灰阶液晶界面无法进入本地音乐设置的问题。",
+        "安装包体积缩小约一半；安装后首次启动时需解压字体，用时略有增加。",
+        "调试信息新增崩溃日志，仅保存于本机，可查看、导出与清除。",
+    ), listOf(
+        "Word-by-word lyrics from custom sources and LRCLIB are preferred when available.",
+        "Local songs now have word-by-word lyrics, from lyric files or embedded in the song, as TTML, QRC, KRC, YRC, LYS, SPL, enhanced LRC or ASS. Longer words fill at a pace closer to the singing.",
+        "Local music now reads genre, year, disc and track number, lyricist, composer, album artist and more from song files, and adds genres, folders, sorting, search and a song info page.",
+        "Added ReplayGain, which evens out the volume of local songs using their tags. Off by default.",
+        "Lyric cards can be made for local songs and plugin songs.",
+        "Works with the Moongate live wallpaper, which can show the current song, its cover, progress and lyrics.",
+        "Songs from MusicFree plugins get their lyrics directly from LX sources, with more accurate matches.",
+        "Fixed some English lyrics breaking in the middle of a word, for online and local lyrics alike.",
+        "Fixed the local music settings being out of reach on the Gray LCD screen.",
+        "The download is about half the size. The first start after installing takes slightly longer while the fonts are unpacked.",
+        "Added a crash log under Diagnostics. It is kept on this device only and can be viewed, exported and cleared.",
+    )),
     Release("0.28.4", "2026-12-22", listOf(
         "修复 Android 12 及更低版本的设备上，电子纸界面的部分区域偶尔显示为黑块的问题，包括平板侧栏歌词与歌手简介页。",
     ), listOf(

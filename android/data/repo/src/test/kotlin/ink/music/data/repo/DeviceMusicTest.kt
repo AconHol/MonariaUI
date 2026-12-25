@@ -13,7 +13,9 @@ class DeviceMusicTest {
         val track = row.model()
         assertEquals(-8L, track.id)
         assertEquals(-2L, track.album.id)
-        assertEquals(-3L, track.artists.single().id)
+        assertEquals(artistId("singer"), track.artists.single().id)
+        assertTrue(track.artists.single().id < -LOCAL_ARTISTS)
+        assertEquals(Platform.LOCAL, platformOf(track.artists.single().id))
         assertEquals("monaria-local://art/-8", track.album.coverUrl)
         assertEquals("One.live", track.name)
         assertEquals(row.uri, track.ref)
@@ -30,16 +32,50 @@ class DeviceMusicTest {
         assertEquals(4, rows.included(0, emptySet()).size)
     }
 
-    @Test fun sidecarAndEmbeddedLyrics() {
-        assertTrue(row.lyricMatches("One.live.LRC"))
-        assertFalse(row.lyricMatches("One.lrc"))
-        val raw = "[00:01.00]First"
-        val frame = byteArrayOf(3) + "eng".toByteArray() + byteArrayOf(0) + raw.toByteArray()
-        val id3 = "ID3".toByteArray() + byteArrayOf(3,0,0,0,0,0,(frame.size + 10).toByte()) +
-            "USLT".toByteArray() + byteArrayOf(0,0,0,frame.size.toByte(),0,0) + frame
-        val text = id3.inputStream().embeddedLyrics()
-        assertEquals(raw, text)
-        assertEquals(1000L, parseLrc(text!!).lines.single().startMs)
-        assertNull(id3.copyOf(23).inputStream().embeddedLyrics())
+    @Test fun lyricFilesBesideTheSong() {
+        assertNotNull(row.lyricMatch("One.live.LRC"))
+        assertNull(row.lyricMatch("One.lrc"))
+        assertNull(row.lyricMatch("One.live.flac"))
+        // the kinds with word times first
+        assertTrue(row.lyricMatch("one.live.ttml")!! < row.lyricMatch("One.live.lrc")!!)
+        assertTrue(row.lyricMatch("One.live.krc")!! < row.lyricMatch("One.live.lrc")!!)
+        val lines = "[00:01.00]First\n[00:03.00]Second"; val words = "[1000,900]First(1000,400) line(1400,500)"
+        assertEquals("First line", bestLyrics(listOf(lines, words), 9000)!!.lines.single().text)
+        assertEquals(2, bestLyrics(listOf("Only words", lines), 9000)!!.lines.size)
+        assertNull(bestLyrics(listOf("", " "), 9000))
+    }
+
+    @Test fun severalArtists() {
+        assertEquals(listOf("甲", "乙"), splitArtists("甲/乙"))
+        assertEquals(listOf("甲", "乙", "Three"), splitArtists("甲、乙 feat. Three"))
+        assertEquals(listOf("AC/DC"), splitArtists("AC/DC"))
+        assertEquals(listOf("Earth, Wind & Fire"), splitArtists("Earth, Wind & Fire"))
+        assertEquals(listOf("One", "Two"), splitArtists("One; Two; one"))
+        assertEquals(listOf("One", "Two"), splitArtists("One (feat. Two)"))
+    }
+
+    @Test fun namesFromTheFileNameWhenThereAreNoTags() {
+        val plain = row.copy(filename = "某歌手 - 某首歌.mp3", artist = "<unknown>", title = "某歌手 - 某首歌").model()
+        assertEquals("某首歌", plain.name); assertEquals("某歌手", plain.artistText)
+        val numbered = row.copy(filename = "03 - Song.mp3", artist = null, title = null).model()
+        assertEquals("Song", numbered.name); assertEquals("未知歌手", numbered.artistText)
+        val tagged = row.copy(filename = "A - B.mp3", artist = "Singer", title = "Real").model()
+        assertEquals("Real", tagged.name); assertEquals("Singer", tagged.artistText)
+    }
+
+    @Test fun albumOrderIsByDiscThenTrack() {
+        val info = mapOf(-1L to LocalInfo(disc = 2, number = 1), -2L to LocalInfo(disc = 1, number = 2), -3L to LocalInfo(number = 1), -4L to LocalInfo())
+        val tracks = (1L..4L).map { row.copy(id = it).model() }
+        assertEquals(listOf(-3L, -2L, -4L, -1L), tracks.inAlbumOrder(info::get).map(Track::id))
+    }
+
+    @Test fun replayGainOnlyLowersAndNeverClips() {
+        val gain = ReplayGain(trackDb = -6.0206f, trackPeak = .9f, albumDb = 3f, albumPeak = .5f)
+        assertEquals(1f, gain.volume(GainMode.OFF))
+        assertEquals(.5f, gain.volume(GainMode.TRACK), .001f)
+        assertEquals(1f, gain.volume(GainMode.ALBUM))
+        assertEquals(.8f, ReplayGain(trackDb = 0f, trackPeak = 1.25f).volume(GainMode.TRACK), .001f)
+        assertEquals(.5f, ReplayGain(albumDb = -6.0206f).volume(GainMode.TRACK), .001f)
+        assertEquals(1f, (null as ReplayGain?).volume(GainMode.TRACK))
     }
 }

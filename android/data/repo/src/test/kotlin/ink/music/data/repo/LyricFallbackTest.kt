@@ -40,6 +40,23 @@ class LyricFallbackTest {
         assertFalse(fixtureSong.copy(artists=emptyList()).matchable())
     }
 
+    @Test fun lxAsksByThePlatformsOwnIdThenByName() = runBlocking {
+        val script = LxScript("s","Script",null,"1",null,null,setOf(Platform.QQ),LxStatus.Ready,lyricPlatforms = setOf(Platform.QQ,Platform.LOCAL))
+        val asked = mutableListOf<Platform>()
+        suspend fun ask(song: Track, answer: Platform?): Lyrics? {
+            asked.clear()
+            return lxLyrics(song,listOf(script)) { _, _, platform -> asked.add(platform); if (platform == answer) "[00:01]Line" to null else null }
+        }
+        val ofPlugin = fixtureSong.copy(id = MUSICFREE_ID_BASE + 1,ref = "plugin:tx:mid")
+        assertEquals("Line",ask(ofPlugin,Platform.QQ)!!.lines.single().text)
+        assertEquals(listOf(Platform.QQ),asked)
+        assertNull(ask(ofPlugin,null))
+        assertEquals(listOf(Platform.QQ,Platform.LOCAL),asked)
+        // a plugin that names no platform
+        assertNotNull(ask(ofPlugin.copy(ref = "plugin:-:x"),Platform.LOCAL))
+        assertEquals(listOf(Platform.LOCAL),asked)
+    }
+
     @Test fun everyChannelInItsTurnUntilOneHasThem() = runBlocking {
         val channels = FixtureChannels()
         assertEquals("LRCLIB",channels.resolve(fixtureSong) { true }!!.channel)
@@ -108,6 +125,23 @@ class LyricFallbackTest {
             assertEquals(2000L,result.startMs)
             server.takeRequest()
             assertEquals("/api/search?track_name=Lake&artist_name=Two",server.takeRequest().path)
+        }
+    }
+
+    @Test fun wordTimesComeFirstWhereSomeVersionHasThem() = runBlocking {
+        MockWebServer().use { server ->
+            val client = LrcLib("fixture",server.url("/"))
+            val file = "version: '1.0'\\nlines:\\n  - text: Still lake\\n    start_ms: 1000\\n    end_ms: 2000\\n    words:\\n" +
+                "      - text: 'Still '\\n        start_ms: 1000\\n      - text: lake\\n        start_ms: 1500\\n"
+            server.enqueue(MockResponse().setBody(row(timed="[00:01]Lines only")))
+            server.enqueue(MockResponse().setBody("[" + row(sec=169.0,timed="[00:01]Still lake").removeSuffix("}") + ""","hasWordSync":true,"lyricsfile":"$file"}]"""))
+            val line = client.lookup(fixtureSong)!!.lines.single()
+            assertEquals("Still lake",line.text)
+            assertEquals(listOf(1000L,1500L),line.words!!.map { it.startMs })
+            // none has them: the version found by its exact length stays
+            server.enqueue(MockResponse().setBody(row(timed="[00:01]Lines only")))
+            server.enqueue(MockResponse().setBody("[" + row(sec=168.2,timed="[00:01]Other") + "]"))
+            assertEquals("Lines only",client.lookup(fixtureSong)!!.lines.single().text)
         }
     }
 

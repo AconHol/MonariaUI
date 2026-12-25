@@ -40,6 +40,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -385,27 +387,35 @@ object Widgets {
     private var recLast: Rec? = null
     private var recAt = 0L
     private var recLoading = false
-    private var recCatalog: String? = null
+    private var recFor: String? = null
+    private var recFollow: kotlinx.coroutines.Job? = null
 
     private fun recIds(ctx: Context): IntArray = AppWidgetManager.getInstance(ctx)?.getAppWidgetIds(ComponentName(ctx, RecWidget::class.java)) ?: IntArray(0)
+
+    /** Whose recommendations are shown: the catalog's. Empty without one. */
+    private fun WidgetDeps.owner() = settings().settings.value.localSourceId.orEmpty()
 
     /** Loads the playlists (the ones the catalog recommends, else its charts) and draws them; [done] when finished. */
     fun refreshRec(ctx: Context, force: Boolean = false, done: () -> Unit) {
         val app = ctx.applicationContext
         val d = deps(app) ?: run { done(); return }
-        val same = recCatalog == d.settings().settings.value.localSourceId
-        if (recIds(app).isEmpty() || recLoading || (!force && same && SystemClock.elapsedRealtime() - recAt < 3_600_000L && recLast != null)) { done(); return }
+        val owner = d.owner()
+        val same = recFor.isNullOrEmpty() || owner == recFor
+        if (recIds(app).isEmpty() || recLoading || (!force && same && recAt != 0L && SystemClock.elapsedRealtime() - recAt < 3_600_000L && recLast != null)) { done(); return }
         recLoading = true
+        // another catalog shows its own playlists at once
+        if (recFollow == null) recFollow = scope.launch {
+            d.settings().settings.map { it.localSourceId }.distinctUntilChanged().collect { refreshRec(app) {} }
+        }
         scope.launch {
             try {
                 val theme = runCatching { d.settings().settings.value.theme }.getOrDefault(ThemeId.A)
-                if (!same) recLast = null   // what another catalog offered is not shown for this one
+                if (!same) { recLast = null; recAt = 0L }   // what another catalog offered is not shown for this one
                 // cached first, so a fresh widget is not empty while the network answers
                 if (recLast == null) runCatching { d.discover().cachedRecommendedPlaylists()?.value }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                     pushRec(app, Rec(app.getString(R.string.widget_rec_title), "", it.take(4), List(4) { null }, theme))
                 }
                 val rec = runCatching { d.discover().recommendedPlaylists() }.getOrNull()
-                recCatalog = d.settings().settings.value.localSourceId
                 val (title, note, list) = if (rec is Outcome.Success && rec.value.isNotEmpty()) Triple(app.getString(R.string.widget_rec_title), "", rec.value)
                 else {
                     val top = runCatching { d.discover().toplists() }.getOrNull()
@@ -416,8 +426,13 @@ object Widgets {
                     val covers = items.map { p -> p.coverUrl?.let { bitmap(app, it, 180) } }
                     recAt = SystemClock.elapsedRealtime()
                     pushRec(app, Rec(title, note, items, covers, theme))
-                } else pushRec(app, recLast ?: Rec(app.getString(R.string.widget_rec_title), app.getString(if (recCatalog == null) R.string.widget_rec_none else R.string.widget_rec_offline), emptyList(), emptyList(), theme))
-            } finally { recLoading = false; done() }
+                } else pushRec(app, recLast ?: Rec(app.getString(R.string.widget_rec_title), app.getString(if (owner.isEmpty()) R.string.widget_rec_none else R.string.widget_rec_offline), emptyList(), emptyList(), theme))
+            } finally {
+                recLoading = false
+                recFor = owner.ifEmpty { d.owner() }   // (the settings may not have been read yet when it began)
+                // switched while it was loading: once more, for the catalog that is there now
+                if (recFor != d.owner()) refreshRec(app, done = done) else done()
+            }
         }
     }
 

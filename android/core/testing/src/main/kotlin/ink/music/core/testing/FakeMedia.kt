@@ -26,13 +26,21 @@ internal class FakeLocalLibrary(private val latencyMs: Long, private val minSec:
             album = AlbumRef(-(i / 4 + 1L), paths[i / 4].substringAfter('/'), "monaria-local://art/$id"),
             artists = track.artists.map { it.copy(id = -it.id) })
     }
+    private val info = tracks.associate { t ->
+        val i = (-t.id - 1).toInt(); val album = i / 4
+        t.id to LocalInfo(albumArtist = t.artists.first().name, disc = 1, number = i % 4 + 1, total = 4, date = listOf("2021-06-18", "2018", "2023-11-03")[album],
+            genres = listOf(listOf("民谣", "独立"), listOf("古典"), listOf("流行"))[album], composer = t.artists.first().name, lyricist = "林间",
+            arranger = "林间".takeIf { i % 3 == 0 }, label = "示例唱片", language = "chi", bpm = 84 + i * 3, gain = ReplayGain(-7.2f + i % 4, .98f, -6.1f, .99f).takeIf { album != 1 },
+            codec = "FLAC", sampleRate = if (album == 2) 96_000 else 44_100, bits = if (album == 2) 24 else 16, channels = 2, bitrate = 920_000,
+            sizeBytes = t.durationMs * 115, folder = "/storage/emulated/0/" + paths[album], fileName = "%02d %s.flac".format(i % 4 + 1, t.name), addedMs = 1_790_000_000_000 - i * 86_400_000L)
+    }
     override suspend fun rescan() = scanLock.withLock {
         state.value = LocalState.Scanning(0)
         delay(latencyMs.coerceAtLeast(1))
         val included = tracks.filterIndexed { i, t ->
             folders.value.none { it.path == paths[i / 4] && it.excluded } && t.durationMs >= minSec() * 1000L
         }.sortedBy { it.name }
-        state.value = LocalState.Ready(included)
+        state.value = LocalState.Ready(included, included.associate { it.id to info.getValue(it.id) })
     }
     override suspend fun setFolderExcluded(path: String, excluded: Boolean) {
         folders.update { list -> list.map { if (it.path == path) it.copy(excluded = excluded) else it } }

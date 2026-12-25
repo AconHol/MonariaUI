@@ -23,7 +23,7 @@ interface LocalLibrary {
     /** 扫到的所有文件夹（含排除的），按路径排序。 */
     val folders: StateFlow<List<LocalFolder>>
     suspend fun setFolderExcluded(path: String, excluded: Boolean)
-    /** 用户用系统文件夹选择器授权的目录（content tree uri）；授权后能读到其中与歌曲同名的 .lrc 歌词（安卓 13 起没有授权读不到）。 */
+    /** 用户用系统文件夹选择器授权的目录（content tree uri）；授权后能读到其中与歌曲同名的歌词文件（lrc、ttml、yrc、qrc、krc、lys、ass 等，安卓 13 起没有授权读不到）。 */
     val lyricTrees: StateFlow<List<String>>
     suspend fun addLyricTree(uri: String)
     suspend fun removeLyricTree(uri: String)

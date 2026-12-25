@@ -75,7 +75,10 @@ class LxRuntimeTest {
             assertEquals(if (song == kw) "https://example.invalid/kw/42/" else "https://example.invalid/mg/17/cr",
                 executeScript(mock,request).text("url"))
             val lyric = lyricRequest(song,key)
-            assertEquals("[00:02]OK",executeScript(mock,lyric).text("lyric"))
+            val words = parseLyrics(executeScript(mock,lyric).text("lyric")!!).lines.single()
+            assertEquals("OK",words.text)
+            assertEquals(2000L to 24L,words.words!!.single().let { it.startMs to it.durationMs })
+            assertEquals("[00:02]Plain",executeScript(mock.replace("lxlyric:'[00:02]<0,24>OK'","lxlyric:'[00:02]OK',lyric:'[00:02]Plain'"),lyric).text("lyric"))
             val pic = JsonObject(lyric + ("action" to JsonPrimitive("pic")))
             assertEquals("https://example.invalid/$key.jpg",executeScript(mock,pic).text("url"))
             assertNull(executeScript(mock.replace("https://example.invalid/","file:///"),pic).text("url"))

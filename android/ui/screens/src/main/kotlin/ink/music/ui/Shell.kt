@@ -164,9 +164,9 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
             val overscroll = remember(ink.theme, ink.instant) { InkOverscrollFactory(ink, overscrollScope) }
             CompositionLocalProvider(androidx.compose.foundation.LocalOverscrollFactory provides overscroll) {
             // back: closes a sheet, then goes back page by page, then from another tab's root to Home; only Home exits the app
-            BackHandler(enabled = nav.stack.size > 1 || nav.root != Route.Home || nav.sheetQueue || nav.sheetPast || nav.historyMenu != null || nav.playlistMenu != null || nav.menuTrack != null || nav.sheetQuality || nav.sheetSleep || nav.sheetMode || nav.memoryTrack != null || nav.lyricShare != null) {
+            BackHandler(enabled = nav.stack.size > 1 || nav.root != Route.Home || nav.sheetQueue || nav.sheetPast || nav.historyMenu != null || nav.playlistMenu != null || nav.menuTrack != null || nav.sheetQuality || nav.sheetSleep || nav.sheetSort || nav.sheetMode || nav.memoryTrack != null || nav.lyricShare != null) {
                 when { nav.lyricShare != null -> nav.lyricShare = null; nav.historyMenu != null -> nav.historyMenu = null; nav.playlistMenu != null -> nav.playlistMenu = null; nav.menuTrack != null -> nav.menuTrack = null; nav.sheetQuality -> nav.sheetQuality = false; nav.sheetSleep -> nav.sheetSleep = false; nav.sheetMode -> nav.sheetMode = false
-                    nav.memoryTrack != null -> nav.memoryTrack = null
+                    nav.sheetSort -> nav.sheetSort = false; nav.memoryTrack != null -> nav.memoryTrack = null
                     nav.sheetPast -> nav.sheetPast = false; nav.sheetQueue -> nav.sheetQueue = false; nav.stack.size > 1 -> nav.back(); else -> nav.tab(Route.Home) } }
             // true screen (settings): A and C simulate the whole panel; D only its dot-matrix screen (ShellD)
             // the whole screen is recorded into a layer, so a theme switch can capture the old picture (ThemeSwitch)
@@ -231,6 +231,7 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
                         } }
                     }
                     SheetHost(nav.sheetSleep, onClose = { nav.sheetSleep = false }) { SleepSheet(onClose = { nav.sheetSleep = false }) }
+                    SheetHost(nav.sheetSort, onClose = { nav.sheetSort = false }) { LocalSortSheet(onClose = { nav.sheetSort = false }) }
                     SheetHost(nav.sheetMode, onClose = { nav.sheetMode = false }) { PlayModeSheet(onClose = { nav.sheetMode = false }) }
                     SheetHost(nav.sheetQuality, onClose = { nav.sheetQuality = false }) { QualitySheet(onClose = { nav.sheetQuality = false }) }
                     var lastMemory by remember { mutableStateOf<Track?>(null) }
@@ -289,6 +290,7 @@ private fun PageBody(nav: Nav, r: Route) = when (r) {
     Route.Sources -> SourcesPage(nav); is Route.SourceLog -> SourceLogPage(nav,r.id)
     Route.CrashLogs -> CrashLogPage(nav); is Route.CrashReport -> CrashReportPage(nav, r.id)
     Route.Local -> LocalPage(nav); Route.LocalSettings -> LocalSettingsPage(nav)
+    is Route.LocalGroup -> LocalGroupPage(nav, r); is Route.SongInfo -> SongInfoPage(nav, r)
 }
 
 // ---------- entrance ----------
@@ -603,7 +605,8 @@ internal fun TitleBarC(nav: Nav) {
                 Route.Library -> Box(Modifier.size(30.dp, 26.dp).tap { nav.go(Route.Settings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) }
                 Route.Player -> Box(Modifier.size(30.dp, 26.dp).tap { nav.sheetQueue = true }, contentAlignment = Alignment.Center) { Icon(Ic.queue) }
                 // track lists: find in this list (the page opens its search box)
-                is Route.Playlist, is Route.Album -> Box(Modifier.size(30.dp, 26.dp).tap { nav.findTick++ }, contentAlignment = Alignment.Center) { Icon(Ic.search) }
+                Route.Local -> Box(Modifier.size(30.dp, 26.dp).tap { nav.go(Route.LocalSettings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) }
+                is Route.Playlist, is Route.Album, is Route.LocalGroup -> Box(Modifier.size(30.dp, 26.dp).tap { nav.findTick++ }, contentAlignment = Alignment.Center) { Icon(Ic.search) }
                 else -> Box(Modifier.padding(horizontal = 8.dp).size(14.dp).border(1.5.dp, p.fg))
             }
         } }

@@ -8,9 +8,11 @@ plugins {
     alias(libs.plugins.hilt) apply false
 }
 
-// Build output stays on the local disk, never on the network share.
-// Each checkout (main tree, backend worktree) gets its own folder.
-val buildRoot = File(System.getProperty("user.home"), ".cache/ink-music-build/" + rootDir.parentFile.name)
-allprojects {
-    layout.buildDirectory.set(File(buildRoot, path.trim(':').replace(':', '/').ifEmpty { "_root" }))
+// Build output stays on the local disk when requested (e.g. via android/gw on a network share).
+// External checkouts without ink.buildRoot use each module's default build/ directory, avoiding cross-drive KSP errors on Windows.
+providers.gradleProperty("ink.buildRoot").orNull?.takeIf { it.isNotBlank() }?.let { root ->
+    val buildRoot = File(root)
+    allprojects {
+        layout.buildDirectory.set(File(buildRoot, path.trim(':').replace(':', '/').ifEmpty { "_root" }))
+    }
 }

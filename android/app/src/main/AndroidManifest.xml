@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- the app's own status bar shows Wi-Fi / mobile / offline -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- WallpaperLink: sees a live wallpaper that can follow the music (Moongate) -->
+    <queries>
+        <intent><action android:name="tide.link.MUSIC" /></intent>
+    </queries>
     <application
         android:name=".InkApp"
         android:label="Monaria Local"

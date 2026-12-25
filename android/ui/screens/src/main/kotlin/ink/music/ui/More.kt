@@ -63,7 +63,7 @@ fun EntityRow(cover: String?, title: String, sub: String, round: Boolean = false
 
 /** Shared body for album, artist, recent and similar track lists. */
 @Composable
-private fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composable () -> Unit, List<Track>>>?, ctx: (List<Track>) -> QueueContext) {
+internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composable () -> Unit, List<Track>>>?, ctx: (List<Track>) -> QueueContext) {
     val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf("") }
     var finding by remember { mutableStateOf(false) }
@@ -104,7 +104,7 @@ private fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composab
 }
 
 @Composable
-private fun DetailHead(cover: String?, title: String, sub: String, desc: String?, round: Boolean = false) {
+internal fun DetailHead(cover: String?, title: String, sub: String, desc: String?, round: Boolean = false) {
     val ink = LocalInk.current; val p = ink.palette
     Row(Modifier.padding(top = 4.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Avatar(cover, title, 104.dp, round)
@@ -504,6 +504,7 @@ fun TrackMenu(nav: Nav, t: Track) {
                 if (own && Feature.EDIT_PLAYLISTS in cur) item(Ic.plus, tx("加到歌单")) { when (mine) { null -> wantPick = true; is Outcome.Failure -> { minePass++; wantPick = true }; else -> picking = true } }
                 if (tp != Platform.IMPORTED) t.artists.firstOrNull()?.let { a -> item(Ic.user, txf("歌手：%s", a.name)) { close(); nav.go(Route.Artist(a.id, a.name)) } }
                 if (tp != Platform.IMPORTED) item(Ic.cloud, txf("专辑：%s", t.album.name)) { close(); nav.go(Route.Album(t.album.id, t.album.name)) }
+                if (tp == Platform.LOCAL && t.id in (b.local.state.collectAsStateWithLifecycle().value as? LocalState.Ready)?.info.orEmpty()) item(Ic.list, tx("歌曲信息")) { close(); nav.go(Route.SongInfo(t.id)) }
                 if (Feature.SIMILAR in tp.features) item(Ic.radio, tx("相似歌曲")) { close(); nav.go(Route.Similar(t.id, t.name)) }
                 if (own && Feature.MUSIC_MEMORY in cur) item(Ic.memory, tx("音乐回忆")) { close(); nav.memoryTrack = t }
                 item(Ic.quote, tx("歌词分享")) {

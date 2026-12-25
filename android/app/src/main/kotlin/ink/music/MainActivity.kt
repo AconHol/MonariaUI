@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() {
         }
         // 墨韵律动 over other apps: shown while the app is out of sight and the music plays (onStart / onStop)
         InkGlowWindow.follow(this, playback, settings)
+        // the live wallpaper Moongate, when it is the one in use, moves with the music
+        WallpaperLink.follow(this, playback, lyrics, settings)
         // Every theme draws its own status bar (design-spec 5); the system one is hidden and comes back on a swipe.
         val bars = WindowCompat.getInsetsController(window, window.decorView)
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE

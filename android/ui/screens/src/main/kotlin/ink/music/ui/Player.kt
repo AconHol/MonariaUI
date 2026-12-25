@@ -183,14 +183,17 @@ fun lyricLines(): Int = if (LocalInk.current.instant) 2 else 1
 /** Settings: follow every word (true) or treat a line as one unit. */
 object LyricPrefs { var wordByWord = true }
 
-/** Fraction of the line already sung, from word timing when present (and wanted). */
+/** Fraction of the line's letters already sung, from word timing when present (and wanted): long words take more of the line. */
 fun LyricLine.progress(ms: Long): Float {
     val w = words.takeIf { LyricPrefs.wordByWord }
     if (w.isNullOrEmpty()) return ((ms - startMs).toFloat() / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
-    val done = w.count { it.startMs + it.durationMs <= ms }
-    val cur = w.getOrNull(done)
-    val part = if (cur != null && ms > cur.startMs) ((ms - cur.startMs).toFloat() / cur.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) else 0f
-    return ((done + part) / w.size).coerceIn(0f, 1f)
+    var sung = 0f; var all = 0
+    for (word in w) {
+        val n = word.text.length
+        all += n
+        if (ms > word.startMs) sung += n * ((ms - word.startMs).toFloat() / word.durationMs.coerceAtLeast(1)).coerceAtMost(1f)
+    }
+    return if (all == 0) 1f else (sung / all).coerceIn(0f, 1f)
 }
 
 @Composable

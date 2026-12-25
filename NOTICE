@@ -1,4 +1,7 @@
-Monaria，本地版
+Monaria
 
 自定义音源与 MusicFree 插件的接口、脚本运行环境及第三方库的许可说明见 android/data/lx/NOTICE.md。
 应用不内置、不分发任何第三方音源脚本或插件。
+
+歌词格式按公开说明独立实现：SPL（https://moriafly.com/standards/spl.html）、Lyricify（https://docs.lyricify.app/zh-hant/lyrics/guide）、
+LRCLIB Lyricsfile（https://github.com/tranxuanthang/lrcget）。

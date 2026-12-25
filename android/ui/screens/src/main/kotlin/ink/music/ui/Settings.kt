@@ -54,6 +54,10 @@ internal fun choices(scripts: List<LxScript> = emptyList()): Map<String, Choice<
     return mapOf(
         "localCatalog" to Choice(tx("曲库"), scripts.filter { it.catalogCapable }.map { Triple(it.id,it.name,null) },
             { it.localSourceId }, { s,v -> s.copy(localSourceId = v) }),
+        "gain" to Choice(tx("回放增益"), listOf(
+            Triple(GainMode.OFF, tx("关闭"), null),
+            Triple(GainMode.TRACK, tx("按歌曲"), null),
+            Triple(GainMode.ALBUM, tx("按专辑"), null)), { it.gainMode }, { s, v -> s.copy(gainMode = v) }),
         "localMin" to Choice(tx("忽略短音频"), listOf(
             Triple(0, tx("不过滤"), null), Triple(30, tx("短于 30 秒"), null), Triple(60, tx("短于 60 秒"), null)),
             { it.localMinSec }, { s, v -> s.copy(localMinSec = v) }),

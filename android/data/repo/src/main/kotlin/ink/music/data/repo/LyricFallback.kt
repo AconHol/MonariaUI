@@ -18,8 +18,8 @@ internal fun Lyrics.found() = isPureMusic || lines.any {
 
 internal fun plainOrLrc(text: String, ms: Long, translation: String? = null): Lyrics {
     val parsed = parseLrc(text,translation)
-    if (parsed.found() || text.isBlank() || parsed.credits.isNotEmpty()) return parsed
-    return parsed.copy(lines = listOf(LyricLine(0,ms,text.trim(),null)))
+    if (parsed.found() || text.isBlank() || parsed.credits.isNotEmpty() || LyricFormats.isMarkup(text)) return parsed
+    return parsed.copy(lines = listOf(LyricLine(0,ms,text.trim().breakable(),null)))
 }
 
 // Keep edition qualifiers (Live, Remix, etc.). Do not use substring or fuzzy artist matches.
@@ -74,6 +74,16 @@ internal suspend fun LyricChannels.resolve(song: Track, sources: List<LyricSourc
     return null
 }
 
+/** By the id the song has on a platform first (a plugin's song has one too), then by nothing but its name, artist and length. */
+internal suspend fun lxLyrics(song: Track, scripts: List<LxScript>, ask: suspend (LxScript, Track, Platform) -> Pair<String, String?>?): Lyrics? {
+    for (script in scripts) for (platform in listOf(song.lxPlatform,Platform.LOCAL).distinct()) {
+        if (platform !in script.lyricPlatforms) continue
+        val result = ask(script,song,platform) ?: continue
+        plainOrLrc(result.first,song.durationMs,result.second).takeIf { it.found() }?.let { return it }
+    }
+    return null
+}
+
 internal class LiveLyricChannels @Inject constructor(
     private val sources: LxSources, private val setting: CatalogSetting,
     private val index: CatalogIndex, private val lrclib: LrcLib,
@@ -95,14 +105,9 @@ internal class LiveLyricChannels @Inject constructor(
 
     override suspend fun lx(song: Track): Lyrics? {
         val scripts = sources.lyricScripts()
-        // By the id it has on a platform first, then by nothing but its name, artist and length.
-        val order = listOf(song.lxPlatform,Platform.LOCAL).distinct()
-        for (script in scripts) for (platform in order) {
-            if (platform !in script.lyricPlatforms) continue
-            val result = withTimeoutOrNull(15_000L / scripts.size) { sources.lyric(script,song,platform) } ?: continue
-            plainOrLrc(result.first,song.durationMs,result.second).takeIf { it.found() }?.let { return it }
+        return lxLyrics(song,scripts) { script, target, platform ->
+            withTimeoutOrNull(15_000L / scripts.size) { sources.lyric(script,target,platform) }
         }
-        return null
     }
 
     override suspend fun external(song: Track) = lrclib.lookup(song)

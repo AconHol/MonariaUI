@@ -81,6 +81,7 @@
 ```text
 android/                Android 工程（Kotlin、Jetpack Compose）
 design/style-samples/   可交互的视觉样张（单文件 HTML，浏览器直接打开）
+docs/architecture.md    架构图与各模块的内容
 docs/design-spec.md     界面设计规范
 docs/screenshots/       README 展示用效果图
 ```
@@ -93,8 +94,7 @@ bash android/gw :app:assembleLiveRelease    # 构建 Release 包（推荐日常�
 ```
 
 - 先把 `JAVA_HOME` 指向 JDK 17，`ANDROID_HOME` 指向 Android SDK。
-- 安装包生成在 `~/.cache/ink-music-build/<仓库目录名>/app/outputs/apk/`，用本机的调试签名，不能覆盖安装 Releases 里的版本。
-- Windows 下进入 `android` 目录，运行 `gradlew.bat :app:assembleLiveRelease`。
+- 使用 `android/gw` 时安装包生成在 `~/.cache/ink-music-build/<仓库目录名>/app/outputs/apk/`；直接运行 `gradlew` / `gradlew.bat`（如 Windows 下进入 `android` 目录运行 `gradlew.bat :app:assembleLiveRelease`）时生成在 `android/app/build/outputs/apk/`。两者均使用本机调试签名，不能覆盖安装 Releases 里的版本。
 
 ---
 

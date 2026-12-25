@@ -95,7 +95,8 @@ internal data class StoredWord(val start: Long, val duration: Long, val text: St
 @Serializable
 internal data class StoredLine(val start: Long, val duration: Long, val text: String, val words: List<StoredWord>?) {
     constructor(value: LyricLine) : this(value.startMs, value.durationMs, value.text, value.words?.map(::StoredWord))
-    fun model() = LyricLine(start, duration, text, words?.map(StoredWord::model))
+    // (what was kept before 0.28.5 may still have the no-break spaces)
+    fun model() = LyricLine(start, duration, text, words?.map(StoredWord::model)).breakable()
 }
 
 @Serializable
@@ -166,6 +167,7 @@ internal data class StoredSettings(
     val coverChange: Int = 0, val coverSand3d: Boolean = false, val inkGlowOverlay: Boolean = false,
     val showUpNext: Boolean = true,
     val localMinSec: Int = 30,
+    val localSort: LocalSort = LocalSort.TITLE, val gainMode: GainMode = GainMode.OFF,
     val localSourceId: String? = null,
     val localHomeSections: Map<String,List<String>> = emptyMap(),
     val keepScreenOn: Boolean = false,
@@ -195,6 +197,7 @@ internal data class StoredSettings(
         searchSources = value.searchSources, toplistSources = value.toplistSources,
         lxOrder = value.lxOrder, lyricOrder = value.lyricOrder, disabledLyricSources = value.disabledLyricSources,
         keepScreenOn = value.keepScreenOn, keepScreenOnPaused = value.keepScreenOnPaused,
+        localSort = value.localSort, gainMode = value.gainMode,
         localMinSec = value.localMinSec, localSourceId = value.localSourceId, localHomeSections = value.localHomeSections)
     fun model() = AppSettings(theme, coverTint, backlight, partialRefresh, transition, autoFullRefreshEvery,
         streamQuality, downloadQuality, cacheWhilePlaying, cacheLimitMb, pauseOnUnplug, wordByWordLyrics, showTranslation,
@@ -208,6 +211,7 @@ internal data class StoredSettings(
         coverScaleSmall = coverScaleSmall, coverEdgeFlow = coverEdgeFlow.coerceIn(0f, 2f), coverEdgeInk = coverEdgeInk,
         coverChange = coverChange.coerceIn(0, 2), coverSand3d = coverSand3d, inkGlowOverlay = inkGlowOverlay, showUpNext = showUpNext,
         localMinSec = localMinSec.coerceAtLeast(0),
+        localSort = localSort, gainMode = gainMode,
         localPlaybackOrder = localPlaybackOrder?.distinct(),
         searchSources = searchSources.distinct(), toplistSources = toplistSources.distinct(),
         lxOrder = lxOrder.distinct(), lyricOrder = (lyricOrder + LyricSource.entries).distinct(), disabledLyricSources = disabledLyricSources,

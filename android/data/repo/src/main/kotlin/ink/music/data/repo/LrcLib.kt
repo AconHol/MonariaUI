@@ -72,18 +72,21 @@ internal class LrcLib internal constructor(
         response
     }
 
-    private data class Match(val lyrics: Lyrics, val plain: Boolean, val delta: Long)
+    /** [rank]: 2 word by word (or no words to sing at all), 1 line by line, 0 without times. */
+    private data class Match(val lyrics: Lyrics, val rank: Int, val delta: Long)
     private fun match(track: Track, row: JsonObject): Match? {
         fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
         val seconds = field("duration").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return null
         val ms = (seconds * 1000).roundToLong()
         if (!track.matchesLyrics(field("trackName").ifBlank { field("name") },listOf(field("artistName")),ms)) return null
         val delta = abs(ms - track.durationMs)
-        if (field("instrumental") == "true") return Match(Lyrics(emptyList(),null,emptyList(),true),false,delta)
+        if (field("instrumental") == "true") return Match(Lyrics(emptyList(),null,emptyList(),true),2,delta)
+        if (field("hasWordSync") == "true") parseLrc(field("lyricsfile")).takeIf { it.lines.any { line -> line.words != null } }
+            ?.let { return Match(it,2,delta) }
         val synced = parseLrc(field("syncedLyrics"))
-        if (synced.found()) return Match(synced,false,delta)
+        if (synced.found()) return Match(synced,1,delta)
         val text = field("plainLyrics").ifBlank { return null }
-        return Match(plainOrLrc(text,track.durationMs),true,delta)
+        return Match(plainOrLrc(text,track.durationMs),0,delta)
     }
 
     suspend fun lookup(track: Track): Lyrics? {
@@ -92,11 +95,10 @@ internal class LrcLib internal constructor(
         if (response.status !in setOf(200,404)) return null
         val exact = response.text?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
             ?.let { match(track,it) }
-        if (exact != null && !exact.plain) return exact.lyrics
-        // Keep an exact unsynced match if search has no better timed result.
+        if (exact?.rank == 2) return exact.lyrics
+        // Another version of the text may have the words' times, or the lines' where this one has none.
         val search = request(track,false)?.text?.let { runCatching { Json.parseToJsonElement(it).jsonArray }.getOrNull() }
-        val candidates = search.orEmpty().filterIsInstance<JsonObject>().mapNotNull { match(track,it) }
-        return candidates.filterNot { it.plain }.minByOrNull { it.delta }?.lyrics
-            ?: exact?.lyrics ?: candidates.minByOrNull { it.delta }?.lyrics
+        val found = listOfNotNull(exact) + search.orEmpty().filterIsInstance<JsonObject>().mapNotNull { match(track,it) }
+        return found.sortedWith(compareBy({ -it.rank },{ if (it === exact) -1L else it.delta })).firstOrNull()?.lyrics
     }
 }

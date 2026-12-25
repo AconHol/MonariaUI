@@ -65,10 +65,42 @@ sealed interface LocalState {
     /** 没有读取音频的权限：界面请求 READ_MEDIA_AUDIO（33+）或 READ_EXTERNAL_STORAGE，授予后调 rescan()。 */
     data object NeedsPermission : LocalState
     data class Scanning(val found: Int) : LocalState
-    /** 扫描结果（已去掉排除的文件夹和短于 localMinSec 的），按标题排序。 */
-    data class Ready(val tracks: List<Track>) : LocalState
+    /** 扫描结果（已去掉排除的文件夹和短于 localMinSec 的），按标题排序。info 按歌曲 id 给出标签和文件信息；标签在扫描后陆续读出，读到新的会再发一次。 */
+    data class Ready(val tracks: List<Track>, val info: Map<Long, LocalInfo> = emptyMap()) : LocalState
 }
 data class LocalFolder(val path: String, val trackCount: Int, val excluded: Boolean)
+
+/** 本地歌曲的标签（文件里的优先，没有的取 MediaStore）和文件信息。没有的项是 null、空或 0。 */
+data class LocalInfo(
+    val albumArtist: String? = null, val disc: Int? = null, val number: Int? = null, val total: Int? = null,
+    val date: String? = null,                 // “2023” 或 “2023-05-01”
+    val genres: List<String> = emptyList(),
+    val composer: String? = null, val lyricist: String? = null, val arranger: String? = null,
+    val label: String? = null, val copyright: String? = null, val isrc: String? = null, val language: String? = null,
+    val bpm: Int? = null, val comment: String? = null, val gain: ReplayGain? = null,
+    val codec: String? = null, val sampleRate: Int = 0, val bits: Int = 0, val channels: Int = 0, val bitrate: Long = 0,
+    val sizeBytes: Long = 0, val folder: String = "", val fileName: String = "", val addedMs: Long = 0,
+) {
+    val year: Int? get() = date?.take(4)?.toIntOrNull()
+}
+
+/** 回放增益标签：单位 dB，峰值 1 为满幅。 */
+data class ReplayGain(val trackDb: Float? = null, val trackPeak: Float? = null, val albumDb: Float? = null, val albumPeak: Float? = null)
+/** 按回放增益调整本地歌曲的音量：不调整、每首一样响、保留专辑内的强弱。 */
+enum class GainMode { OFF, TRACK, ALBUM }
+
+/** 播放器音量（0..1）。只能调低：需要调高的歌保持原音量。 */
+fun ReplayGain?.volume(mode: GainMode): Float {
+    if (this == null || mode == GainMode.OFF) return 1f
+    val album = mode == GainMode.ALBUM && albumDb != null || trackDb == null
+    val db = (if (album) albumDb else trackDb) ?: return 1f
+    val factor = Math.pow(10.0, db / 20.0).toFloat()
+    val peak = (if (album) albumPeak else trackPeak) ?: 0f
+    return minOf(factor, if (peak > 0f) 1f / peak else 1f, 1f).coerceAtLeast(.05f)
+}
+
+/** 本地音乐里歌曲的顺序。 */
+enum class LocalSort { TITLE, ARTIST, ALBUM, ADDED, YEAR, DURATION }
 
 /** 可排序、逐项启用的全局歌词渠道。文件标签与同目录歌词归 PLATFORM。 */
 enum class LyricSource { PLATFORM, PLUGIN, LX, LRCLIB }
@@ -375,6 +407,8 @@ data class AppSettings(
     val coverEdgeFlow: Float = 1f,            // v0.25.6：柔边墨粒流动的活跃度，0..2（0 静止，1 默认）
     val coverEdgeInk: Boolean = false,        // v0.25.8：柔边轮廓，false 方正（看得出方形，边缘略有起伏），true 墨迹（随封面自然起伏）
     val showUpNext: Boolean = true,           // v0.26：平板和横屏的侧栏在播放控制下方列出接下来播放的歌曲
+    val localSort: LocalSort = LocalSort.TITLE,
+    val gainMode: GainMode = GainMode.OFF,
     val localMinSec: Int = 30,                // v16：本地音乐忽略短于这个秒数的音频（录音、提示音），0 不过滤
     /** 当前曲库：已启用的 MusicFree 插件的 UUID，没有曲库时为空。 */
     val localSourceId: String? = null,

@@ -15,4 +15,5 @@ mkdir -p "$HOME/.cache/ink-music-build"
 lock="flock $HOME/.cache/ink-music-build/gradle.lock"
 command -v flock >/dev/null || lock=   # macOS has none
 exec $lock sh ./gradlew --no-daemon --project-cache-dir "$HOME/.cache/ink-music-build/$NAME/.gradle" \
+  -Pink.buildRoot="$HOME/.cache/ink-music-build/$NAME" \
   -Pkotlin.project.persistent.dir="$HOME/.cache/ink-music-build/$NAME/.kotlin" "$@"

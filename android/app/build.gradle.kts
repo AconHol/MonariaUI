@@ -12,8 +12,8 @@ android {
         applicationId = "ink.music.local"
         minSdk = 26
         targetSdk = 37
-        versionCode = 85
-        versionName = "0.28.4"
+        versionCode = 86
+        versionName = "0.28.5"
         // no phone or tablet runs a 32-bit x86 Android
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -38,6 +38,19 @@ android {
     buildFeatures { compose = true }
     // The small fonts are memory-mapped from the APK; the large ones are packed already (BundledFonts).
     androidResources { noCompress += listOf("ttf", "xz") }
+    packaging {
+        dex {
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "META-INF/DebugProbesKt.bin",
+                "META-INF/*.version",
+                "META-INF/androidx/**",
+            )
+        }
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 

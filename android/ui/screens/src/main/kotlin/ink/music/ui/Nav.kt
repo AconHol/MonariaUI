@@ -45,6 +45,9 @@ sealed interface Route {
     data object CrashLogs : Route
     data class CrashReport(val id: String) : Route
     data object LocalSettings : Route
+    /** The songs of one kind (its name), or of one folder (its path). */
+    data class LocalGroup(val kind: LocalGroupKind, val key: String) : Route
+    data class SongInfo(val trackId: Long) : Route
     data object ListTools : Route
     data object ImportPlaylist : Route
 }
@@ -65,6 +68,8 @@ val Route.title: String get() = when (this) {
     Route.Sources -> tx("音源管理"); is Route.SourceLog -> tx("调试日志")
     Route.CrashLogs -> tx("崩溃日志"); is Route.CrashReport -> tx("崩溃")
     Route.Local -> tx("本地音乐"); Route.LocalSettings -> tx("本地音乐设置")
+    is Route.LocalGroup -> if (kind == LocalGroupKind.FOLDER) folderName(key) else key
+    is Route.SongInfo -> tx("歌曲信息")
 }
 
 /**
@@ -80,6 +85,8 @@ class Nav(start: List<Route> = listOf(Route.Home)) {
     /** 历史播放列表 on its own, over C's wide player (elsewhere it is inside the queue's sheet). */
     var sheetPast by mutableStateOf(false)
     var sheetSleep by mutableStateOf(false)
+    /** 本地音乐: the order of the songs. */
+    var sheetSort by mutableStateOf(false)
     /** 歌词分享 open for this song, starting at this line. */
     var lyricShare by mutableStateOf<LyricShareReq?>(null)
     var sheetMode by mutableStateOf(false)

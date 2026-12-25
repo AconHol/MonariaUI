@@ -357,8 +357,8 @@ class LxSources(
     }
 
     suspend fun lyric(script: LxScript, input: Track, platform: Platform): Pair<String,String?>? {
+        val track = if (platform == Platform.LOCAL) input else input.native(list.value) ?: return null
         if (script !in list.value || !script.available || platform !in script.lyricPlatforms) return null
-        val track = if (platform == Platform.LOCAL) input else native(input) ?: return null
         if (platform != Platform.LOCAL && track.platform != platform) return null
         val key = if (platform == Platform.LOCAL) "local" else track.lxKey ?: return null
         if (key !in script.lyricKeys) return null
@@ -381,24 +381,9 @@ class LxSources(
         }
     }
 
-    /** A plugin's song under the id its platform knows it by, which is what LX scripts ask for. */
-    private fun native(input: Track, extra: Map<String, String> = emptyMap()): Track? {
-        if (input.platform != Platform.MUSICFREE) return input
-        val ref = input.ref?.split(':',limit = 3) ?: return null
-        if (ref.size != 3 || list.value.none { it.id == ref[0] && it.available }) return null
-        val raw = ref[2]
-        return when (input.lxPlatform) {
-            Platform.NETEASE -> input.copy(id = raw.toLongOrNull()?.takeIf { it in 1 until QQ_ID_BASE } ?: return null,
-                ref = null,album = input.album.copy(id = 0))
-            Platform.QQ -> input.copy(id = QQ_ID_BASE, ref = extra["songmid"] ?: raw,album = input.album.copy(id = QQ_ID_BASE))
-            Platform.KUGOU -> input.copy(id = KUGOU_ID_BASE,ref = extra["hash"] ?: raw,album = input.album.copy(id = KUGOU_ID_BASE))
-            else -> null
-        }
-    }
-
     suspend fun resolve(input: Track, quality: Quality, extra: Map<String, String> = emptyMap(), scriptId: String): LxAudio? {
         startup.join()
-        val track = native(input,extra) ?: return null
+        val track = input.native(list.value,extra) ?: return null
         val key = track.lxKey ?: return null
         val choices = ordered().filter { it.id == scriptId && it.canResolve(track) }
         val request = buildJsonObject {
@@ -412,6 +397,21 @@ class LxSources(
             if (url == null || script !in list.value) null
             else LxAudio(url,Quality.valueOf(result.text("quality")!!),script.name)
         }
+    }
+}
+
+/** A plugin's song under the id its platform knows it by, which is what LX scripts ask for. Null when that is not known. */
+internal fun Track.native(sources: List<LxScript>, extra: Map<String, String> = emptyMap()): Track? {
+    if (platform != Platform.MUSICFREE) return this
+    val ref = ref?.split(':',limit = 3) ?: return null
+    if (ref.size != 3 || sources.none { it.id == ref[0] && it.available }) return null
+    val raw = ref[2]
+    return when (lxPlatform) {
+        Platform.NETEASE -> copy(id = raw.toLongOrNull()?.takeIf { it in 1 until QQ_ID_BASE } ?: return null,
+            ref = null,album = album.copy(id = 0))
+        Platform.QQ -> copy(id = QQ_ID_BASE, ref = extra["songmid"] ?: raw,album = album.copy(id = QQ_ID_BASE))
+        Platform.KUGOU -> copy(id = KUGOU_ID_BASE,ref = extra["hash"] ?: raw,album = album.copy(id = KUGOU_ID_BASE))
+        else -> null
     }
 }
 

@@ -84,6 +84,7 @@ class PlaybackService : MediaSessionService() {
     private var lyricOrder: List<LyricSource> = LyricSource.entries
     private var lyricLines: List<LyricLine> = emptyList()
     private var lyricJob: Job? = null
+    private var gains: Map<Long, LocalInfo> = emptyMap()
 
     override fun onCreate() {
         super.onCreate()
@@ -147,6 +148,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
         scope.launch { user.likedIds.collect { updateMediaButtons() } }
+        scope.launch { local.state.collect { state -> if (state is LocalState.Ready) { gains = state.info; applyGain() } } }
         scope.launch {
             while (isActive) {
                 delay(1_000)
@@ -213,7 +215,14 @@ class PlaybackService : MediaSessionService() {
         applySettings(settings.settings.value)
     }
 
+    /** 回放增益: a local song's own figure; everything else plays as it is. */
+    private fun applyGain() {
+        val volume = player.currentMediaItem?.track()?.id?.let { gains[it]?.gain }.volume(settings.settings.value.gainMode)
+        if (player.volume != volume) player.volume = volume
+    }
+
     private fun applySettings(config: AppSettings) {
+        applyGain()
         player.setHandleAudioBecomingNoisy(config.pauseOnUnplug)
         notificationLyrics = config.lockscreenLyrics
         if (lyricOrder != config.enabledLyricSources) {
@@ -462,6 +471,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            applyGain()
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) mediaItem?.track()?.let { resolver.versions.playing(it.id) }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) heard = null
         }

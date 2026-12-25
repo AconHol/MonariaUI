@@ -204,6 +204,12 @@ val EN: Map<String, String> = mapOf(
     "歌词来源" to "Lyrics source",
     "墨迹消散" to "Ink scatter",
     // v16: QQ Music, local music, LX Music sources
+    "标题" to "Title", "添加时间" to "Date added", "年份" to "Year", "时长" to "Length", "排序" to "Order", "流派" to "Genre", "歌曲信息" to "Song info",
+    "专辑艺术家" to "Album artist", "碟号" to "Disc", "曲目号" to "Track", "发行日期" to "Released", "作词" to "Lyrics by", "作曲" to "Composer", "编曲" to "Arranger",
+    "发行公司" to "Label", "版权" to "Copyright", "备注" to "Comment", "文件" to "File", "格式" to "Format", "声道" to "Channels", "单声道" to "Mono",
+    "立体声" to "Stereo", "码率" to "Bit rate", "大小" to "Size", "回放增益" to "ReplayGain", "歌曲 %s dB" to "Song %s dB", "专辑 %s dB" to "Album %s dB",
+    "文件名" to "File name", "按歌曲" to "By song", "按专辑" to "By album",
+    "这些歌曲没有流派标签" to "These songs have no genre tags",
     "本地账号" to "Local account", "本地音乐" to "Local music", "本地音乐设置" to "Local music settings", "播放来源" to "Playback source",
     "忽略短音频" to "Skip short audio", "不过滤" to "Keep all", "短于 30 秒" to "Under 30 s", "短于 60 秒" to "Under 60 s",
     "酷狗音乐" to "Kugou Music",
