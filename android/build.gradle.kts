@@ -8,9 +8,9 @@ plugins {
     alias(libs.plugins.hilt) apply false
 }
 
-// Build output stays on the local disk, never on the network share.
-// Each checkout (main tree, backend worktree) gets its own folder.
-val buildRoot = File(System.getProperty("user.home"), ".cache/ink-music-build/" + rootDir.parentFile.name)
-allprojects {
-    layout.buildDirectory.set(File(buildRoot, path.trim(':').replace(':', '/').ifEmpty { "_root" }))
+subprojects {
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        // Hilt 2.61 内置的 kotlin-metadata 最高只支持 2.4.0，Kotlin 2.5 默认输出 2.5.0 会导致 Hilt 聚合编译失败
+        compilerOptions.freeCompilerArgs.add("-Xmetadata-version=2.4.0")
+    }
 }

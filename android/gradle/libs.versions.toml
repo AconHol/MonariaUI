@@ -1,9 +1,9 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 ksp = "2.3.14"
-composeBom = "2026.11.01"
-hilt = "2.60.1"
+composeBom = "2026.12.00"
+hilt = "2.61"
 hiltNavigationCompose = "1.4.0"
 media3 = "1.11.1"
 room = "2.8.5"

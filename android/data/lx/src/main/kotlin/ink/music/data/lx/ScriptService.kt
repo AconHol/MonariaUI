@@ -169,12 +169,14 @@ internal class ScriptClient(private val context: Context, private val scope: Cor
         current
     }
 
-    private fun release() = synchronized(this) {
-        if (--users > 0) return
-        idle = scope.launch {
-            delay(IDLE_MS)
-            synchronized(this@ScriptClient) {
-                if (users == 0) link?.let { link = null; runCatching { context.unbindService(it) } }
+    private fun release() {
+        synchronized(this) {
+            if (--users > 0) return
+            idle = scope.launch {
+                delay(IDLE_MS)
+                synchronized(this@ScriptClient) {
+                    if (users == 0) link?.let { link = null; runCatching { context.unbindService(it) } }
+                }
             }
         }
     }
