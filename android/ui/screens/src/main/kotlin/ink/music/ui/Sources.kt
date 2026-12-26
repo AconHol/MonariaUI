@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ink.music.core.contract.sortedByName
 import ink.music.core.model.*
 import ink.music.ui.theme.*
 import kotlinx.coroutines.delay
@@ -92,9 +93,8 @@ fun LocalPage(nav: Nav) {
     val albumRows = rememberLeaving(albums) { it.first().album.id }
     val artists = remember(local) {
         // (a song of several artists is under each of them)
-        val key = java.text.Collator.getInstance(java.util.Locale.CHINA)
         local.tracks.flatMap { t -> t.artists.map { it to t } }.groupBy({ it.first.id }) { it }.values
-            .map { it.first().first to it.map { (_, track) -> track } }.sortedWith { x, y -> key.compare(x.first.name, y.first.name) }
+            .map { it.first().first to it.map { (_, track) -> track } }.sortedByName { it.first.name }
     }
     val artistRows = rememberLeaving(artists) { it.first.id }
     val genres = remember(local) { local.tracks.grouped(LocalGroupKind.GENRE, local.info) }
@@ -206,7 +206,7 @@ fun LocalPage(nav: Nav) {
     }
 }
 
-/** 本地音乐 › 设置: what the scan leaves out, the folders, and the folders granted for lyric files. */
+/** 本地音乐 › 设置: what the scan leaves out, the folders, and the folders granted for lyrics, covers and the songs the system does not list. */
 @Composable
 fun LocalSettingsPage(nav: Nav) {
     val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val scope = rememberCoroutineScope()
@@ -237,7 +237,7 @@ fun LocalSettingsPage(nav: Nav) {
             }
         }
         item {
-            Group(tx("歌词文件夹"))
+            Group(tx("授权文件夹"))
         }
         items(treeRows, key = { it.key }) { row ->
             val t = row.item
@@ -247,7 +247,7 @@ fun LocalSettingsPage(nav: Nav) {
             } }
         }
         item {
-            SettingRow(tx("添加歌词文件夹")) { runCatching { pick.launch(null) }.onFailure { android.widget.Toast.makeText(ctx, tx("无法打开文件夹选择器"), android.widget.Toast.LENGTH_SHORT).show() } }
+            SettingRow(tx("添加授权文件夹")) { runCatching { pick.launch(null) }.onFailure { android.widget.Toast.makeText(ctx, tx("无法打开文件夹选择器"), android.widget.Toast.LENGTH_SHORT).show() } }
             Spacer(Modifier.height(24.dp))
         }
     }

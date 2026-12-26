@@ -60,7 +60,7 @@
 ## 核心特性
 
 - **完整界面与视觉效果**：内置电子纸、灰阶液晶、段码点阵三套屏幕风格，涵盖播放页、逐字歌词、歌词卡片、桌面歌词、桌面小组件、封面碎裂/墨点动效与横屏/平板适配。
-- **纯本地音乐与数据**：扫描并播放本机音频文件；歌单、喜欢的音乐、播放历史全部保存在本地，支持随时备份与恢复（备份文件格式通用）。
+- **纯本地音乐与数据**：扫描并播放本机音频文件，自带 APE、ALAC 与 AIFF 播放支持；下载的歌曲可导出到手机的公共音乐文件夹；歌单、喜欢的音乐、播放历史全部保存在本地，支持随时备份与恢复（备份文件格式通用）。
 - **MusicFree 插件支持**：支持用户自行导入 MusicFree 插件作为扩展曲库（搜索、排行榜、推荐歌单、导入歌单等，取决于插件能力）。
 - **洛雪自定义源支持**：支持导入洛雪自定义音源以解析播放地址与歌词（洛雪源本身不含曲库，需配合插件歌曲或带有平台标识的备份数据使用）。
 - **纯净零内置**：应用**不内置、不分发**任何第三方曲库、插件或音源脚本，第三方脚本均运行在独立隔离进程中。
@@ -86,7 +86,7 @@ docs/design-spec.md     界面设计规范
 docs/screenshots/       README 展示用效果图
 ```
 
-使用内置脚本构建（需 JDK 17 与 Android SDK）：
+使用内置脚本构建（需 JDK 17、Android SDK 与 NDK）：
 
 ```bash
 bash android/gw :app:assembleLiveDebug      # 构建 Debug 包
@@ -94,6 +94,7 @@ bash android/gw :app:assembleLiveRelease    # 构建 Release 包（推荐日常�
 ```
 
 - 先把 `JAVA_HOME` 指向 JDK 17，`ANDROID_HOME` 指向 Android SDK。
+- NDK 用 `sdkmanager "ndk;28.2.13676358"` 安装，APE 与 ALAC 的解码库需要它。
 - 使用 `android/gw` 时安装包生成在 `~/.cache/ink-music-build/<仓库目录名>/app/outputs/apk/`；直接运行 `gradlew` / `gradlew.bat`（如 Windows 下进入 `android` 目录运行 `gradlew.bat :app:assembleLiveRelease`）时生成在 `android/app/build/outputs/apk/`。两者均使用本机调试签名，不能覆盖安装 Releases 里的版本。
 
 ---

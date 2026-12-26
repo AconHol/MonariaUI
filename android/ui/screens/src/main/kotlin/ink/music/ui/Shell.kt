@@ -125,6 +125,7 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
     if (nav.top.inPlayer && settings.keepScreenOn) PlayerScreenAwake(backend, settings.keepScreenOnPaused)
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
     LaunchedEffect(Unit) { HeartMode.notes.collect { android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show() } }
+    LaunchedEffect(backend) { backend.downloads.exported.collect { android.widget.Toast.makeText(app, exportText(it), android.widget.Toast.LENGTH_SHORT).show() } }
     val eink = remember { EinkDevice.detect() }
     val full = remember { FullRefresh() }
     Lang.en = Lang.resolve(settings.language)
@@ -166,7 +167,8 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
             // back: closes a sheet, then goes back page by page, then from another tab's root to Home; only Home exits the app
             BackHandler(enabled = nav.stack.size > 1 || nav.root != Route.Home || nav.sheetQueue || nav.sheetPast || nav.historyMenu != null || nav.playlistMenu != null || nav.menuTrack != null || nav.sheetQuality || nav.sheetSleep || nav.sheetSort || nav.sheetMode || nav.memoryTrack != null || nav.lyricShare != null) {
                 when { nav.lyricShare != null -> nav.lyricShare = null; nav.historyMenu != null -> nav.historyMenu = null; nav.playlistMenu != null -> nav.playlistMenu = null; nav.menuTrack != null -> nav.menuTrack = null; nav.sheetQuality -> nav.sheetQuality = false; nav.sheetSleep -> nav.sheetSleep = false; nav.sheetMode -> nav.sheetMode = false
-                    nav.sheetSort -> nav.sheetSort = false; nav.memoryTrack != null -> nav.memoryTrack = null
+                    nav.sheetSort -> nav.sheetSort = false; nav.sortList != null -> nav.sortList = null
+                    nav.memoryTrack != null -> nav.memoryTrack = null
                     nav.sheetPast -> nav.sheetPast = false; nav.sheetQueue -> nav.sheetQueue = false; nav.stack.size > 1 -> nav.back(); else -> nav.tab(Route.Home) } }
             // true screen (settings): A and C simulate the whole panel; D only its dot-matrix screen (ShellD)
             // the whole screen is recorded into a layer, so a theme switch can capture the old picture (ThemeSwitch)
@@ -232,6 +234,9 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
                     }
                     SheetHost(nav.sheetSleep, onClose = { nav.sheetSleep = false }) { SleepSheet(onClose = { nav.sheetSleep = false }) }
                     SheetHost(nav.sheetSort, onClose = { nav.sheetSort = false }) { LocalSortSheet(onClose = { nav.sheetSort = false }) }
+                    var lastSort by remember { mutableLongStateOf(0) }
+                    nav.sortList?.let { lastSort = it }
+                    SheetHost(nav.sortList != null, onClose = { nav.sortList = null }) { SongSortSheet(lastSort, onClose = { nav.sortList = null }) }
                     SheetHost(nav.sheetMode, onClose = { nav.sheetMode = false }) { PlayModeSheet(onClose = { nav.sheetMode = false }) }
                     SheetHost(nav.sheetQuality, onClose = { nav.sheetQuality = false }) { QualitySheet(onClose = { nav.sheetQuality = false }) }
                     var lastMemory by remember { mutableStateOf<Track?>(null) }
@@ -289,7 +294,7 @@ private fun PageBody(nav: Nav, r: Route) = when (r) {
     Route.ImportPlaylist -> ListToolsPage(nav, importing = true)
     Route.Sources -> SourcesPage(nav); is Route.SourceLog -> SourceLogPage(nav,r.id)
     Route.CrashLogs -> CrashLogPage(nav); is Route.CrashReport -> CrashReportPage(nav, r.id)
-    Route.Local -> LocalPage(nav); Route.LocalSettings -> LocalSettingsPage(nav)
+    Route.Local -> LocalPage(nav); Route.LocalSettings -> LocalSettingsPage(nav); Route.DownloadSettings -> DownloadSettingsPage(nav)
     is Route.LocalGroup -> LocalGroupPage(nav, r); is Route.SongInfo -> SongInfoPage(nav, r)
 }
 
@@ -606,6 +611,7 @@ internal fun TitleBarC(nav: Nav) {
                 Route.Player -> Box(Modifier.size(30.dp, 26.dp).tap { nav.sheetQueue = true }, contentAlignment = Alignment.Center) { Icon(Ic.queue) }
                 // track lists: find in this list (the page opens its search box)
                 Route.Local -> Box(Modifier.size(30.dp, 26.dp).tap { nav.go(Route.LocalSettings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) }
+                Route.Downloads -> Box(Modifier.size(30.dp, 26.dp).tap { nav.go(Route.DownloadSettings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) }
                 is Route.Playlist, is Route.Album, is Route.LocalGroup -> Box(Modifier.size(30.dp, 26.dp).tap { nav.findTick++ }, contentAlignment = Alignment.Center) { Icon(Ic.search) }
                 else -> Box(Modifier.padding(horizontal = 8.dp).size(14.dp).border(1.5.dp, p.fg))
             }

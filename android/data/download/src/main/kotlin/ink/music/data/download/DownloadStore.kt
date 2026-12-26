@@ -31,6 +31,8 @@ internal data class StoredDownload(
     val track: StoredTrack, val id: String, val requestedQuality: Quality, val wifiOnly: Boolean,
     val actualQuality: Quality? = null, val state: TransferState = TransferState.QUEUED,
     val progress: Float = 0f, val bytes: Long? = null, val failure: String? = null,
+    /** The song's address in Music/Monaria: the only copy when it was downloaded there, else one that was exported. */
+    val shared: String? = null,
 ) {
     fun item() = DownloadItem(track.model(), actualQuality ?: requestedQuality, when (state) {
         TransferState.QUEUED -> DownloadState.Queued
@@ -94,6 +96,10 @@ internal class DownloadStore @Inject constructor(@ApplicationContext context: Co
             if (!partial.renameTo(file(current))) throw IOException("Download could not be moved into place")
             current.copy(state = TransferState.DONE, progress = 1f, bytes = received)
         }
+
+    /** Finished with its only copy at [shared]. */
+    suspend fun complete(entry: StoredDownload, shared: String, received: Long): Boolean =
+        change(entry.track.id, entry.id) { it.copy(state = TransferState.DONE, progress = 1f, bytes = received, shared = shared) }
 
     suspend fun fail(entry: StoredDownload, error: AppError) =
         change(entry.track.id, entry.id) { it.copy(state = TransferState.FAILED, failure = error.encodeAppError()) }

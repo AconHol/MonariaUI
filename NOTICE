@@ -5,3 +5,7 @@ Monaria
 
 歌词格式按公开说明独立实现：SPL（https://moriafly.com/standards/spl.html）、Lyricify（https://docs.lyricify.app/zh-hant/lyrics/guide）、
 LRCLIB Lyricsfile（https://github.com/tranxuanthang/lrcget）。
+
+APE 与 ALAC 解码：android/playback/src/main/cpp/qiny 取自 Evilgodxu/Qiny，MIT，Copyright (c) 2026 Evilgodxu (江寒)，
+https://github.com/Evilgodxu/Qiny 。已修改：APE 边读边解、旧版 24 位文件、5.1 等声道的顺序、损坏数据的检查。
+许可全文见 android/playback/src/main/assets/licenses/Qiny.txt，随安装包分发。

@@ -130,6 +130,31 @@ object LyricFormats {
             aligned.takeIf { !pure && it.isNotEmpty() }?.map(LyricLine::breakable), information, pure)
     }
 
+    /**
+     * [lyrics] as an LRC file: a translation below its line with the same time, the credits first. With [words] every
+     * word has its time in front (enhanced LRC), which other players may show as text. [read] takes it back.
+     */
+    fun write(lyrics: Lyrics, words: Boolean): String {
+        if (lyrics.isPureMusic || lyrics.lines.isEmpty()) return ""
+        // a text without times is one line that lasts the whole song
+        lyrics.lines.singleOrNull()?.takeIf { '\n' in it.text }?.let { return it.text }
+        fun time(ms: Long) = "%02d:%02d.%02d".format(java.util.Locale.ROOT, ms / 60_000, ms / 1000 % 60, ms % 1000 / 10)
+        val second = lyrics.translation.orEmpty().associateBy(LyricLine::startMs)
+        return buildString {
+            for (credit in lyrics.credits.filter(::isCredit)) append("[00:00.00]").append(credit.replace('\n', ' ')).append('\n')
+            for (line in lyrics.lines) {
+                append('[').append(time(line.startMs)).append(']')
+                val timed = line.words?.takeIf { words && it.isNotEmpty() }
+                if (timed == null) append(line.text.replace('\n', ' ')) else {
+                    for (word in timed) append('<').append(time(word.startMs)).append('>').append(word.text)
+                    append('<').append(time(timed.last().let { it.startMs + it.durationMs })).append('>')
+                }
+                append('\n')
+                second[line.startMs]?.let { append('[').append(time(line.startMs)).append(']').append(it.text.replace('\n', ' ')).append('\n') }
+            }
+        }
+    }
+
     fun isCredit(text: String) = creditLine.containsMatchIn(text)
     fun isInstrumental(text: String) = instrumental.matches(text.trim())
 

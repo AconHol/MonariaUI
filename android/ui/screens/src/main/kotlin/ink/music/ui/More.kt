@@ -347,33 +347,45 @@ fun DownloadsPage(nav: Nav) {
     val ds = rememberDeviceStatus()
     // a download deleted or cancelled goes the screen's way, then the rows below close up
     val rows = rememberLeaving(items) { it.track.id }
+    val access = rememberMusicFolderAccess()
     InkLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else 18.dp, vertical = if (ink.isC) 10.dp else 0.dp)) {
-        item { PageHeader(nav, tx("本地与下载")) }
+        item { PageHeader(nav, tx("本地与下载")) { Box(Modifier.size(38.dp).tap { nav.go(Route.DownloadSettings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) } } }
         // (by the rows shown: the last download deleted still has to go before the page says there are none)
         if (rows.isEmpty()) item { Appear { Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) { Txt(tx("还没有下载的歌。歌曲菜单里可以下载。"), 12.sp, color = p.mu, maxLines = 2) } } }
         else {
             val done = items.filter { it.state == DownloadState.Done }.map { it.track }
             item {
-                Row(Modifier.fillMaxWidth().rule(p.ln).padding(vertical = 6.dp).tap { if (done.isNotEmpty()) { b.playback.play(done, 0, QueueContext(QueueContext.Type.CUSTOM, null, tx("本地与下载"))); nav.go(Route.Player) } },
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Box(Modifier.size(26.dp).background(p.fg), contentAlignment = Alignment.Center) { Icon(Ic.play, size = 14.dp, color = p.bg, style = IcStyle.Fill) }
-                    Txt(tx("播放已下载"), 14.sp, weight = FontWeight.Bold); Txt(txf("%d 首 · %s MB", done.size, "%.1f".format(items.sumOf { it.sizeBytes ?: 0 } / 1048576.0)), 11.sp, color = p.mu)
+                // (only the words play: where the export key was, a late tap must not start anything)
+                Row(Modifier.fillMaxWidth().rule(p.ln), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(Modifier.weight(1f, fill = false).padding(vertical = 6.dp).tap { if (done.isNotEmpty()) { b.playback.play(done, 0, QueueContext(QueueContext.Type.CUSTOM, null, tx("本地与下载"))); nav.go(Route.Player) } },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Box(Modifier.size(26.dp).background(p.fg), contentAlignment = Alignment.Center) { Icon(Ic.play, size = 14.dp, color = p.bg, style = IcStyle.Fill) }
+                        Txt(tx("播放已下载"), 14.sp, weight = FontWeight.Bold); Txt(txf("%d 首 · %s MB", done.size, "%.1f".format(items.sumOf { it.sizeBytes ?: 0 } / 1048576.0)), 11.sp, color = p.mu)
+                    }
+                    ExportKey(items)
                 }
             }
             items(rows, key = { it.key }) { r -> val d = r.item; LeavingRow(r) {
                 Row(Modifier.fillMaxWidth().height(52.dp).rule(p.fa, dotted = ink.isA || ink.isC), verticalAlignment = Alignment.CenterVertically) {
                     // a failed download: tap it to try again
-                    Column(Modifier.weight(1f).then(if (d.state is DownloadState.Failed && !r.leaving) Modifier.tap { scope.launch { b.downloads.enqueue(listOf(d.track), d.quality) } } else Modifier)) {
+                    Column(Modifier.weight(1f).then(if ((d.state is DownloadState.Failed || d.state == DownloadState.Missing) && !r.leaving) Modifier.tap { scope.launch { b.downloads.enqueue(listOf(d.track), d.quality) } } else Modifier)) {
                         Txt(d.track.name, 14.sp, weight = FontWeight.Medium)
                         Txt(when (val s = d.state) {
                             // on mobile data with "Wi-Fi only" on, say what it waits for (it looked stuck)
                             DownloadState.Queued -> if (wifiOnly && ds.net == Net.CELL) tx("等待 Wi-Fi（可在设置里关闭“只在 Wi-Fi 下下载”）") else tx("等待下载")
                             is DownloadState.Running -> txf("下载中 %d%%", (s.progress * 100).toInt())
-                            DownloadState.Done -> "${d.track.artistText} · ${qualityName(d.quality)}"; is DownloadState.Failed -> errorText(s.error) + tx(" · 点按重试")
+                            DownloadState.Done -> "${d.track.artistText} · ${qualityName(d.quality)}" + if (d.inMusic) " · Music/Monaria" else ""
+                            DownloadState.Missing -> tx("文件已删除或移走 · 点按重新下载"); is DownloadState.Failed -> errorText(s.error) + tx(" · 点按重试")
                         }, 11.sp, color = p.mu)
                     }
-                    Box(Modifier.size(38.dp).tap { if (!r.leaving) scope.launch { if (d.state == DownloadState.Done) b.downloads.delete(d.track.id) else b.downloads.cancel(d.track.id) } }, contentAlignment = Alignment.Center) {
-                        Icon(if (d.state == DownloadState.Done) Ic.trash else Ic.close, size = 16.dp, color = p.mu)
+                    val finished = d.state == DownloadState.Done || d.state == DownloadState.Missing
+                    Refresh(d.canExport) { can ->
+                        if (can) Box(Modifier.size(38.dp).tap { if (!r.leaving) access { scope.launch { b.downloads.export(listOf(d.track.id)) } } }, contentAlignment = Alignment.Center) {
+                            Icon(Ic.share, size = 16.dp, color = p.mu)
+                        }
+                    }
+                    Box(Modifier.size(38.dp).tap { if (!r.leaving) scope.launch { if (finished) b.downloads.delete(d.track.id) else b.downloads.cancel(d.track.id) } }, contentAlignment = Alignment.Center) {
+                        Icon(if (finished) Ic.trash else Ic.close, size = 16.dp, color = p.mu)
                     }
                 }
             } }

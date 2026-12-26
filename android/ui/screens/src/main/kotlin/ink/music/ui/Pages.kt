@@ -37,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ink.music.core.contract.Alphabet
+import ink.music.core.contract.sortedByName
 import ink.music.core.model.*
 import ink.music.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -502,10 +504,13 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
     val ctxP = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(r.id) { RecentPlaylists.touch(ctxP, r.id) }
     fun daily(tracks: List<Track>) = PlaylistDetail(PlaylistSummary(DAILY_ID, tx("每日推荐"), null, platformName(b.auth.platform.value), null, tracks.size, 0, tx("根据你的听歌口味，每天 6:00 更新"), PlaylistKind.DAILY, false, false), tracks)
+    val swap = rememberPageSwap()
+    val wanted = b.settings.settings.collectAsStateWithLifecycle().value.songSorts[r.id] ?: SongSort.DEFAULT
+    var sort by remember(r.id) { mutableStateOf(wanted) }
     val display by loadDisplay(r.id, memo = "playlist", cacheInEntrance = true, cached = {
-        if (r.id == DAILY_ID) discover.cachedDailySongs()?.value?.let { daily(it) } else playlists.cachedDetail(r.id)?.value
+        (if (r.id == DAILY_ID) discover.cachedDailySongs()?.value?.let { daily(it) } else playlists.cachedDetail(r.id)?.value)?.also { it.tracks.learn(sort) }
     }) {
-        if (r.id == DAILY_ID) when (val d = discover.dailySongs()) {
+        val found = if (r.id == DAILY_ID) when (val d = discover.dailySongs()) {
             is Outcome.Success -> Outcome.Success(daily(d.value))
             is Outcome.Failure -> d
         } else if (r.id == LIKED_ID) {
@@ -516,6 +521,7 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
                 } ?: Outcome.Failure(AppError.NotAvailable(Unavailable.REMOVED))
             }
         } else playlists.detail(r.id)
+        found.also { (it as? Outcome.Success)?.value?.tracks?.learn(sort) }
     }
     val data = display.outcome
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -528,11 +534,12 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
             nav.removedFromList = null
         }
     }
-    val tracks = remember(detail,removed) { detail?.tracks.orEmpty().filterNot { it.id in removed } }
+    LaunchedEffect(wanted) { if (sort != wanted) { detail?.tracks?.learn(wanted); swap.run { sort = wanted } } }
+    val tracks = remember(detail,removed,sort) { detail?.tracks.orEmpty().filterNot { it.id in removed }.inOrder(sort) }
     val shownNow = remember(tracks, filter) { filterTracks(tracks, filter) }
-    val plRows = rememberTrackRows(shownNow, group = filter)
+    val plRows = rememberTrackRows(shownNow, group = sort to filter)
     Box(Modifier.fillMaxSize()) {
-    InkLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
+    InkLazyColumn(Modifier.fillMaxSize().pageSwap(swap), state = listState, contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("歌单")) }
         item {
             Loading(display) { d ->
@@ -552,8 +559,13 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
                     Row(Modifier.fillMaxWidth().rule(p.ln).padding(vertical = 6.dp).tap { if (tracks.isNotEmpty()) { b.playback.play(tracks, 0, ctx); nav.go(Route.Player) } },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         Box(Modifier.size(26.dp).background(p.fg), contentAlignment = Alignment.Center) { Icon(Ic.play, size = 14.dp, color = p.bg, style = IcStyle.Fill) }
-                        Txt(tx("播放全部"), 14.sp, weight = FontWeight.Bold); Refresh(tracks.size) { Txt(txf("%d 首", it), 11.sp, color = p.mu) }
-                        Spacer(Modifier.weight(1f))
+                        Txt(tx("播放全部"), 14.sp, weight = FontWeight.Bold); Refresh(tracks.size, Modifier.weight(1f)) { Txt(txf("%d 首", it), 11.sp, color = p.mu) }
+                        // (a chart and the day's songs have an order that says something)
+                        if (s.kind != PlaylistKind.TOPLIST && s.kind != PlaylistKind.DAILY && d.tracks.size > 1) Refresh(sort) { by ->
+                            Row(Modifier.height(38.dp).tap { nav.sortList = r.id }.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Txt(if (by == SongSort.DEFAULT) tx("排序") else sortName(by), 11.sp, color = p.mu); Icon(Ic.chevD, size = 14.dp, color = p.mu)
+                            }
+                        }
                         if (s.kind == PlaylistKind.LIKED && Feature.HEART_MODE in features() && d.tracks.isNotEmpty()) Box(Modifier.size(38.dp).tap {
                             // heart mode: smart continuation seeded with the playing (or first) liked song
                             scope.launch {
@@ -1003,17 +1015,23 @@ fun LibraryPage(nav: Nav) {
         if (result != null) kotlinx.coroutines.delay(4500)
         if (nav.top == Route.Library && nav.playlistResult == result) nav.playlistResult = null
     }
-    val mine by load(session, memo = "mine", cached = { user.cachedMyPlaylists()?.value }) { user.myPlaylists() }
+    suspend fun List<PlaylistSummary>.learn() = also { if (b.settings.settings.value.playlistOrder == PlaylistOrder.NAME) Alphabet.learn(map { it.name }) }
+    suspend fun Outcome<List<PlaylistSummary>>.learn() = also { (it as? Outcome.Success)?.value?.learn() }
+    val mine by load(session, memo = "mine", cached = { user.cachedMyPlaylists()?.value?.learn() }) { user.myPlaylists().learn() }
     val owner = (session as? Session.LoggedIn)?.profile
     val edits = remember(owner?.id) { mutableStateMapOf<Long, String?>() }
     val raw = (mine as? Outcome.Success)?.value.orEmpty().mapNotNull { list ->
         if (list.id !in edits) list else edits[list.id]?.let { list.copy(name = it) }
     }
-    val orderRecent = b.settings.settings.collectAsStateWithLifecycle().value.playlistOrder == PlaylistOrder.RECENT
+    val order = b.settings.settings.collectAsStateWithLifecycle().value.playlistOrder
     val ctxL = androidx.compose.ui.platform.LocalContext.current
-    val curList = remember(raw, orderRecent, RecentPlaylists.version) { if (orderRecent) RecentPlaylists.order(ctxL, raw) else raw }
+    val curList = remember(raw, order, RecentPlaylists.version) { when (order) {
+        PlaylistOrder.DEFAULT -> raw
+        PlaylistOrder.RECENT -> RecentPlaylists.order(ctxL, raw)
+        PlaylistOrder.NAME -> raw.partition { it.kind == PlaylistKind.LIKED }.let { (liked, rest) -> liked + rest.sortedByName { it.name } }
+    } }
     // a playlist deleted goes the screen's way; the other order just shows
-    val plRows = rememberLeaving(curList, group = orderRecent) { it.id }
+    val plRows = rememberLeaving(curList, group = order) { it.id }
     InkLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("我的")) { Box(Modifier.size(38.dp).tap { nav.go(Route.Settings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) } } }
         item {

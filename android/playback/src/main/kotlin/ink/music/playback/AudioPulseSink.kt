@@ -1,14 +1,19 @@
 package ink.music.playback
 
 import android.content.Context
+import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import ink.music.core.model.AudioPulse
+import ink.music.playback.codec.LosslessRenderer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
@@ -64,10 +69,16 @@ internal object AudioPulseSink : TeeAudioProcessor.AudioBufferSink {
     }
 }
 
-/** The default renderers, with [AudioPulseSink] tapped into the audio chain. */
+/** The default renderers, with [AudioPulseSink] tapped into the audio chain, and one in front for APE and ALAC. */
 @OptIn(UnstableApi::class)
 internal class PulseRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
         DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput).setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioProcessors(arrayOf(TeeAudioProcessor(AudioPulseSink))).build()
+
+    override fun buildAudioRenderers(context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
+        audioSink: AudioSink, eventHandler: Handler, eventListener: AudioRendererEventListener, out: ArrayList<Renderer>) {
+        out += LosslessRenderer(eventHandler, eventListener, audioSink)
+        super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, audioSink, eventHandler, eventListener, out)
+    }
 }

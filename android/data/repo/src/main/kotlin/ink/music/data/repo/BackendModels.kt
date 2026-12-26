@@ -3,9 +3,9 @@ package ink.music.data.repo
 import ink.music.core.model.AppError
 import ink.music.core.model.Quality
 import ink.music.core.model.Unavailable
-import java.io.File
 
-data class DownloadedAudio(val file: File, val quality: Quality)
+/** [uri]: a file in the app, or a song in the phone's Music/Monaria. */
+data class DownloadedAudio(val uri: String, val quality: Quality)
 
 interface DownloadedAudioLookup {
     suspend fun find(trackId: Long): DownloadedAudio?

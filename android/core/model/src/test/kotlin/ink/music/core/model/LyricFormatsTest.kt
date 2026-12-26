@@ -190,4 +190,16 @@ class LyricFormatsTest {
         val krc = "krc1".toByteArray() + ByteArray(packed.size) { (packed[it].toInt() xor mask[it % 16]).toByte() }
         assertEquals("[1000,1200]<0,500,0>风", lyricText(krc))
     }
+
+    @Test fun writtenLyricsAreReadBack() {
+        val lines = listOf(LyricLine(1_000, 1_000, "One two", listOf(LyricWord(1_000, 400, "One "), LyricWord(1_400, 600, "two"))),
+            LyricLine(3_000, 900, "第二行", listOf(LyricWord(3_000, 300, "第二"), LyricWord(3_300, 600, "行"))), LyricLine(5_000, 0, "Plain", null))
+        val lyrics = Lyrics(lines, listOf(LyricLine(1_000, 0, "一 二", null), LyricLine(5_000, 0, "平", null)), listOf("作词 : 甲", "OP: 某"), false)
+        val byWord = LyricFormats.build(LyricFormats.read(LyricFormats.write(lyrics, true)))
+        assertEquals(lines.map { it.text }, byWord.lines.map { it.text }); assertEquals(lines.map { it.words }, byWord.lines.map { it.words })
+        assertEquals(listOf("一 二", "平"), byWord.translation!!.map { it.text }); assertEquals(listOf("作词 : 甲"), byWord.credits)
+        assertEquals("[00:00.00]作词 : 甲\n[00:01.00]One two\n[00:01.00]一 二\n[00:03.00]第二行\n[00:05.00]Plain\n[00:05.00]平\n", LyricFormats.write(lyrics, false))
+        assertEquals("a\nb", LyricFormats.write(Lyrics(listOf(LyricLine(0, 9_000, "a\nb", null)), null, emptyList(), false), true))
+        assertEquals("", LyricFormats.write(lyrics.copy(isPureMusic = true), true))
+    }
 }

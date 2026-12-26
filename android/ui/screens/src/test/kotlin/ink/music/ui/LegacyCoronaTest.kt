@@ -183,9 +183,13 @@ class LegacyCoronaTest {
         }
         fun cost(edge: Boolean, corona: Boolean, lean: Float = .55f): Double {
             repeat(20) { frame(edge, corona, lean) }
-            val t0 = System.nanoTime()
-            repeat(60) { frame(edge, corona, lean) }
-            return (System.nanoTime() - t0) / 1e6 / 60
+            // the quickest of six runs: this machine does the same work up to 40 % slower from one moment to the next,
+            // and whatever else goes on only ever adds time
+            return (1..6).minOf {
+                val t0 = System.nanoTime()
+                repeat(10) { frame(edge, corona, lean) }
+                (System.nanoTime() - t0) / 1e6 / 10
+            }
         }
         val edgeOnly = cost(true, false); val coronaOnly = cost(false, true)
         val ms = cost(true, true)

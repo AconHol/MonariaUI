@@ -30,18 +30,29 @@ internal const val TRACK_ID = "trackId"
 @Singleton
 internal class LiveDownloads @Inject constructor(
     private val store: DownloadStore, private val manager: WorkManager,
+    private val folder: MusicFolder, private val publisher: SongPublisher,
     private val settings: SettingsStorage, @BackendScope scope: CoroutineScope,
 ) : DownloadRepository, DownloadedAudioLookup {
     private val operations = Mutex()
 
-    override val items = combine(store.flow, manager.getWorkInfosByTagFlow(DOWNLOAD_WORK)) { saved, work ->
+    /** The songs that were put into Music/Monaria and have been taken away since. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val gone = store.flow.map { saved -> saved.values.mapNotNullTo(HashSet<String>()) { it.shared } }.distinctUntilChanged()
+        .flatMapLatest { songs -> if (songs.isEmpty()) flowOf(emptySet()) else folder.changes.onStart { emit(Unit) }.map { folder.missing(songs) } }
+        .distinctUntilChanged().flowOn(Dispatchers.IO).stateIn(scope, SharingStarted.Eagerly, emptySet())
+
+    private fun inApp(entry: StoredDownload) = store.file(entry).isFile
+
+    override val items = combine(store.flow, manager.getWorkInfosByTagFlow(DOWNLOAD_WORK), gone) { saved, work, gone ->
         val states = work.associate { it.id.toString() to it.state }
         saved.values.toList().asReversed().map { entry ->
             if (entry.state in active && states[entry.id]?.isFinished == true) {
                 entry.item().copy(state = DownloadState.Failed(AppError.Unknown(null)))
-            } else if (entry.state == TransferState.DONE && !store.file(entry).isFile) {
-                entry.item().copy(state = DownloadState.Failed(AppError.Unknown(null)))
-            } else entry.item()
+            } else {
+                val shared = entry.shared != null && entry.shared !in gone
+                if (entry.state == TransferState.DONE && !shared && !inApp(entry)) entry.item().copy(state = DownloadState.Missing)
+                else entry.item().copy(inMusic = shared)
+            }
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -84,7 +95,9 @@ internal class LiveDownloads @Inject constructor(
         val entry = store.get(trackId) ?: return null
         if (entry.state != TransferState.DONE) return null
         val file = store.file(entry)
-        return if (file.isFile) DownloadedAudio(file, entry.actualQuality ?: entry.requestedQuality) else null
+        val address = if (file.isFile) file.toURI().toString()
+            else entry.shared?.takeIf { withContext(Dispatchers.IO) { folder.missing(setOf(it)).isEmpty() } } ?: return null
+        return DownloadedAudio(address, entry.actualQuality ?: entry.requestedQuality)
     }
 
     override suspend fun enqueue(tracks: List<Track>, quality: Quality?) {
@@ -94,7 +107,7 @@ internal class LiveDownloads @Inject constructor(
                 for (track in tracks.distinctBy(Track::id)) {
                     try {
                         val existing = store.get(track.id)
-                        if (existing?.state == TransferState.DONE && store.file(existing).isFile) continue
+                        if (existing?.state == TransferState.DONE && (inApp(existing) || existing.shared != null && folder.missing(setOf(existing.shared)).isEmpty())) continue
                         if (existing != null && existing.state in active) {
                             val state = manager.getWorkInfoByIdFlow(UUID.fromString(existing.id)).first()?.state
                             if (state != null && !state.isFinished) continue
@@ -127,13 +140,28 @@ internal class LiveDownloads @Inject constructor(
                     try {
                         manager.cancelWorkById(UUID.fromString(entry.id)).await()
                     } finally {
-                        store.file(entry).delete()
+                        // an exported copy is the user's own; a song that only lives there is the download itself
+                        if (!store.file(entry).delete()) entry.shared?.let(folder::delete)
                         store.cleanupPartials(entry)
                     }
                 }
             }
         }
     }
+
+    override val exporting = combine(publisher.progress, manager.getWorkInfosForUniqueWorkFlow(EXPORT_WORK)) { progress, work ->
+        // (a work about to start; a running one says how far it is, up to its last moment)
+        progress ?: ExportProgress(0, 0).takeIf { work.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED } }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+    override val exported: Flow<ExportResult> = publisher.results
+
+    override suspend fun export(trackIds: List<Long>?) {
+        // (a work's data holds about a thousand ids)
+        val parts = trackIds?.chunked(1000)?.map { workDataOf(TRACK_IDS to it.toLongArray()) } ?: listOf(Data.EMPTY)
+        for (input in parts) manager.enqueueUniqueWork(EXPORT_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE,
+            OneTimeWorkRequestBuilder<ExportWorker>().setInputData(input).build())
+    }
+    override suspend fun cancelExport() { manager.cancelUniqueWork(EXPORT_WORK) }
 
     private suspend fun schedule(entry: StoredDownload) {
         // "Wi-Fi only" means "not on mobile data": an unmetered network. Asking for the Wi-Fi transport itself was never

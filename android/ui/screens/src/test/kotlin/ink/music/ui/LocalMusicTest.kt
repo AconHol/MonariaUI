@@ -1,7 +1,10 @@
 package ink.music.ui
 
+import ink.music.core.contract.Alphabet
 import ink.music.core.model.*
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Test
 
 class LocalMusicTest {
@@ -14,6 +17,22 @@ class LocalMusicTest {
         -3L to LocalInfo(number = 1, date = "2021", folder = "/storage/emulated/0/Music/A", addedMs = 40, fileName = "03 demo.flac"),
         -4L to LocalInfo(disc = 1, number = 9, folder = "/storage/emulated/0/Music/B", addedMs = 20))
     private fun ids(sort: LocalSort) = tracks.inOrder(sort, info).map { -it.id }
+
+    // (as Android 10 and later read them)
+    @Before fun pinyin() { val read = mapOf("赵" to "zhao", "安" to "an", "林" to "lin", "海" to "hai", "岸" to "an", "山" to "shan", "谷" to "gu", "流" to "liu", "行" to "xing"); Alphabet.latin = { read.getValue(it) } }
+    @After fun reset() { Alphabet.latin = null }
+
+    @Test fun aPlaylistsOrders() {
+        fun ids(sort: SongSort) = tracks.inOrder(sort).map { -it.id }
+        assertEquals(listOf(1L, 2, 3, 4), ids(SongSort.DEFAULT))
+        assertEquals(listOf(4L, 1, 3, 2), ids(SongSort.TITLE))
+        assertEquals(listOf(3L, 2, 4, 1), ids(SongSort.ARTIST))         // and by title
+        assertEquals(listOf(1L, 3, 2, 4), ids(SongSort.ALBUM))          // an album's songs as they were
+        assertEquals(listOf(2L, 4, 1, 3), ids(SongSort.DURATION))
+        // Chinese and Latin names in one order
+        val mixed = listOf("山谷", "Harbour", "林", "Gone", "海岸", "Island").mapIndexed { i, name -> song(i + 1L, name, "安", "海岸") }
+        assertEquals(listOf("Gone", "海岸", "Harbour", "Island", "林", "山谷"), mixed.inOrder(SongSort.TITLE).map { it.name })
+    }
 
     @Test fun everyOrder() {
         assertEquals(listOf(1L, 2, 3, 4), ids(LocalSort.TITLE))         // as the library gives them

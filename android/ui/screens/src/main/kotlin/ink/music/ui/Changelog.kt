@@ -14,6 +14,26 @@ class Release(val version: String, val date: String, val zh: List<String>, val e
 
 /** Every release, newest first. Add an entry (and bump versionCode / versionName in app/build.gradle.kts) each update. */
 val CHANGELOG = listOf(
+    Release("0.28.7", "2026-12-26", listOf(
+        "新增播放 APE、ALAC 与 AIFF 格式的歌曲，解码由应用完成，不依赖系统。",
+        "系统曲库未收录的 APE 与 AIFF 歌曲，可在「本地音乐设置 › 授权文件夹」中添加所在文件夹，添加后将显示在本地音乐中。",
+        "本地音乐新增读取 WMA、Matroska、APE、WavPack、TTA、TAK、Musepack、DSD 等格式的歌曲信息与封面，并完善原有格式的读取。",
+        "歌单页新增排序；「我的」页面的歌单可按名称排序。中文按拼音与英文混合排列，适用于歌单与本地音乐。",
+        "暂停时拖动进度或切换歌曲，将恢复播放。",
+    ), listOf(
+        "APE, ALAC and AIFF songs now play, decoded by the app itself and not by the system.",
+        "APE and AIFF songs that the system’s library leaves out can be added under Local music settings › Granted folders: grant the folder they are in, and they appear in Local music.",
+        "Local music now reads song details and covers from WMA, Matroska, APE, WavPack, TTA, TAK, Musepack, DSD and more, and reads the earlier formats more completely.",
+        "Playlists can be sorted, and the playlists on the Library page can be ordered by name. Chinese names are placed by their pinyin among the English ones, in playlists and in local music.",
+        "Dragging the progress or changing the song while paused now resumes playback.",
+    )),
+    Release("0.28.6", "2026-12-25", listOf(
+        "新增下载设置：歌曲可直接下载至手机的 Music/Monaria 文件夹，文件管理器与其他播放器均可访问。",
+        "新增导出已下载的歌曲：以“歌手 - 歌名”命名，并写入歌曲信息、封面与歌词，歌词可选逐行或逐字。",
+    ), listOf(
+        "Added download settings: songs can be saved straight to the phone’s Music/Monaria folder, where the file manager and other players can reach them.",
+        "Downloaded songs can be exported. Files are named “Artist - Title” and carry the song details, the cover and the lyrics, by line or by word.",
+    )),
     Release("0.28.5", "2026-12-25", listOf(
         "自定义音源与 LRCLIB 提供逐字歌词时，将优先采用。",
         "本地歌曲新增逐字歌词：歌词文件与歌曲内嵌歌词均支持 TTML、QRC、KRC、YRC、LYS、SPL、增强 LRC 与 ASS 等逐字格式；较长单词的填色进度更贴合演唱。",

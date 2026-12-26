@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.*
 import android.app.PendingIntent
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -33,6 +35,11 @@ import javax.inject.Inject
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** The commands that go to another song or place. */
+private val MOVES = setOf(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS,
+    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_BACK)
 
 @AndroidEntryPoint
 @OptIn(UnstableApi::class)
@@ -248,6 +255,7 @@ class PlaybackService : MediaSessionService() {
         if (session.mediaButtonPreferences != buttons) session.setMediaButtonPreferences(buttons)
     }
 
+    private val moved = Handler(Looper.getMainLooper())
     private val callback = object : MediaSession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             val own = controller.uid == applicationInfo.uid
@@ -274,6 +282,10 @@ class PlaybackService : MediaSessionService() {
                 player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
                 player.prepare()
             }
+            // The notification, the lock screen, headsets: another song or place there plays on, as in the app (whose
+            // own controller says so itself). After the command, which runs right behind this.
+            if (playerCommand in MOVES && !player.playWhenReady && player.mediaItemCount > 0 &&
+                (controller.uid != applicationInfo.uid || session.isMediaNotificationController(controller))) moved.post { player.goOn() }
             return SessionResult.RESULT_SUCCESS
         }
 
@@ -389,7 +401,7 @@ class PlaybackService : MediaSessionService() {
         val remaining = player.mediaItemCount - 1 - player.currentMediaItemIndex
         if (explicitNext && remaining > 0) {
             player.seekToNextMediaItem()
-            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.goOn()
             return
         }
         if (explicitNext) fmAdvanceFrom = from.mediaId
@@ -423,7 +435,7 @@ class PlaybackService : MediaSessionService() {
                         player.addMediaItems(additions)
                         if (advance && player.currentMediaItemIndex < start) {
                             player.seekToDefaultPosition(start)
-                            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                            player.goOn()
                         }
                         return@launch
                     }

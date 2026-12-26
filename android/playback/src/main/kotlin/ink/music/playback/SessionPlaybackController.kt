@@ -152,10 +152,10 @@ internal class SessionPlaybackController @Inject constructor(
     }
 
     override fun enqueue(tracks: List<Track>) = withMediaItems(tracks) { addMediaItems(it) }
-    override fun skipTo(index: Int) = command {
+    override fun skipTo(index: Int, resume: Boolean) = command {
         if (index in 0 until mediaItemCount) {
             seekToDefaultPosition(index)
-            if (playbackState == Player.STATE_IDLE) prepare()
+            if (resume) goOn() else if (playbackState == Player.STATE_IDLE) prepare()
         }
     }
 
@@ -176,7 +176,7 @@ internal class SessionPlaybackController @Inject constructor(
     override fun next() = command {
         if (hasNextMediaItem()) {
             seekToNextMediaItem()
-            if (playbackState == Player.STATE_IDLE) prepare()
+            goOn()
         } else if (decode<SavedContext>(sessionExtras.getString(CONTEXT))?.type == QueueContext.Type.FM) {
             sendCustomCommand(requestFmNext, Bundle.EMPTY)
         }
@@ -184,9 +184,10 @@ internal class SessionPlaybackController @Inject constructor(
 
     override fun previous() = command {
         skipBack()
+        if (mediaItemCount > 0) goOn()
     }
 
-    override fun seekTo(positionMs: Long) = command {
+    override fun seekTo(positionMs: Long, resume: Boolean) = command {
         if (mediaItemCount == 0) return@command
         val at = positionMs.coerceAtLeast(0).let { if (duration >= 0) it.coerceAtMost(duration) else it }
         // a queue restored from the last session is not prepared until Play: its item does not count as seekable yet,
@@ -194,6 +195,7 @@ internal class SessionPlaybackController @Inject constructor(
         // A seek to the item itself is allowed then, and lands where the song will start
         if (playbackState == Player.STATE_IDLE || !isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) seekTo(currentMediaItemIndex, at)
         else seekTo(at)
+        if (resume) goOn()
     }
 
     override fun setPlaybackRate(rate: Float) {

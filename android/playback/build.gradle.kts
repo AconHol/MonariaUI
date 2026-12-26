@@ -9,7 +9,19 @@ plugins {
 android {
     namespace = "ink.music.playback"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
-    defaultConfig { minSdk = 26 }
+    // src/main/cpp: the APE and ALAC decoders
+    ndkVersion = "28.2.13676358"
+    defaultConfig {
+        minSdk = 26
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+    externalNativeBuild {
+        ndkBuild {
+            path = file("src/main/cpp/Android.mk")
+            // like the build output: on the local disk when requested
+            if (providers.gradleProperty("ink.buildRoot").orNull?.isNotBlank() == true) buildStagingDirectory = layout.buildDirectory.get().asFile.resolveSibling("playback-cxx")
+        }
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 

@@ -16,7 +16,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -61,6 +64,7 @@ class LocalLyricsTest {
     private val ttml = "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"1.000s\" end=\"3.100s\">" +
         words.withIndex().joinToString("") { (i, w) -> "<span begin=\"${at(i)}ms\" end=\"${at(i + 1)}ms\">$w</span>" } + "</p></div></body></tt>"
 
+    private fun le(n: Int, bytes: Int) = ByteArray(bytes) { (n shr it * 8).toByte() }
     private fun be(n: Int) = ByteArray(4) { (n shr (3 - it) * 8).toByte() }
     private fun safe(n: Int) = ByteArray(4) { (n shr (3 - it) * 7 and 127).toByte() }
     private fun id3(kind: String, body: ByteArray) = (kind.toByteArray() + be(body.size) + ByteArray(2) + body).let { "ID3".toByteArray() + byteArrayOf(3, 0, 0) + safe(it.size) + it }
@@ -94,6 +98,33 @@ class LocalLyricsTest {
             assertEquals(track.name, line.text, line.words!!.joinToString("") { it.text })
             assertEquals(track.name, words.indices.map(::at), line.words!!.map { it.startMs })
         }
+        // songs the system does not list: in the granted folder and those inside it, where the system would look too
+        fun ape(minutes: Int) = "MAC ".toByteArray() + le(3990, 2) + ByteArray(2) + le(52, 4) + le(24, 4) + le(minutes * 4, 4) + le(0, 4) + le(0, 4) + le(0, 4) + le(0, 4) + ByteArray(16) +
+            le(2000, 2) + le(0, 2) + le(73_728 * 4, 4) + le(1_000, 4) + le(minutes, 4) + le(16, 2) + le(2, 2) + le(44_100, 4)
+        val tree = mapOf("primary:Music" to listOf("甲 - 乙.ape", "1.ape", "Sub/", "Hidden/", ".x.ape", "a.txt"), "primary:Music/Sub" to listOf("c.APE"), "primary:Music/Hidden" to listOf(".nomedia", "d.ape"))
+        documents.rows = { uri -> MatrixCursor(arrayOf("document_id", "_display_name", "mime_type", "_size", "last_modified")).apply {
+            val folder = DocumentsContract.getDocumentId(uri)
+            tree.getValue(folder).forEach { name -> addRow(arrayOf<Any?>("$folder/${name.trim('/')}", name.trim('/'), if (name.endsWith('/')) DocumentsContract.Document.MIME_TYPE_DIR else "application/octet-stream", 76, 5_000L)) }
+        } }
+        tree.forEach { (folder, names) -> names.forEach { documents.files["$folder/$it"] = File(this@LocalLyricsTest.folder, "found").apply { writeBytes(ape(20)) } } }
+        media.rows = { MatrixCursor(arrayOf("_id", "_data", "_display_name", "duration", "title")).apply { addRow(arrayOf<Any>(1, "/storage/emulated/0/Music/1.ape", "1.ape", 200_000, "Listed")) } }
+        suspend fun names(of: DeviceMusic, wanted: Set<String>) = withTimeout(10_000) { of.state.first { s -> s is LocalState.Ready && s.tracks.map { it.name }.toSet() == wanted } as LocalState.Ready }
+        music.rescan()
+        val found = names(music, setOf("乙", "c", "Listed"))
+        val one = found.tracks.single { it.name == "乙" }
+        assertEquals("甲", one.artistText); assertEquals(Quality.LOSSLESS, one.maxQuality); assertEquals(Platform.LOCAL, platformOf(one.id)); assertTrue(one.durationMs > 30_000)
+        assertEquals("/storage/emulated/0/Music", found.info.getValue(one.id).folder); assertEquals("APE", found.info.getValue(one.id).codec)
+        assertEquals("primary:Music/甲 - 乙.ape", DocumentsContract.getDocumentId(Uri.parse(one.ref)))
+        assertEquals(mapOf("/storage/emulated/0/Music" to 2, "/storage/emulated/0/Music/Sub" to 1), music.folders.value.associate { it.path to it.trackCount })
+        // there again at the next start, with the same number, and before anything was looked for
+        withTimeout(10_000) { while ("\"${-one.id}\"" !in runCatching { File(context.filesDir, "local_tags.json").readText() }.getOrDefault("")) delay(20) }
+        documents.rows = { null }
+        val again = DeviceMusic(context, SettingsStorage(context), scope)
+        again.rescan()
+        assertEquals(one, (again.state.value as LocalState.Ready).tracks.single { it.id == one.id })
+        // gone with the folder
+        music.lyricTrees.value.forEach { music.removeLyricTree(it) }
+        names(music, setOf("Listed"))
         // and as it is kept for later
         val kept = StoredLyrics(Lyrics(listOf(LyricLine(0, 1, "a\u00A0b", listOf(LyricWord(0, 1, "a\u00A0"), LyricWord(1, 1, "b")))), null, emptyList(), false)).model()
         assertEquals("a b", kept.lines.single().text); assertEquals("a ", kept.lines.single().words!![0].text)

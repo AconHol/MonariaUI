@@ -10,6 +10,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ink.music.core.contract.Alphabet
+import ink.music.core.contract.sortedByName
 import ink.music.core.model.*
 import ink.music.ui.theme.*
 import java.util.Locale
@@ -22,16 +24,9 @@ internal fun sortName(sort: LocalSort) = when (sort) {
     LocalSort.ADDED -> tx("添加时间"); LocalSort.YEAR -> tx("年份"); LocalSort.DURATION -> tx("时长")
 }
 
-/** By pinyin for Chinese; the keys are worked out once per text. */
-private class Alphabet {
-    private val collator = java.text.Collator.getInstance(Locale.CHINA)
-    private val keys = HashMap<String, java.text.CollationKey>()
-    operator fun invoke(text: String): java.text.CollationKey = keys.getOrPut(text) { collator.getCollationKey(text) }
-}
-
 /** The library's own order is by title. */
 internal fun List<Track>.inOrder(sort: LocalSort, info: Map<Long, LocalInfo>): List<Track> {
-    val key = Alphabet()
+    val key = Alphabet::key
     val inAlbum = compareBy<Track>({ info[it.id]?.disc ?: 1 }, { info[it.id]?.number ?: Int.MAX_VALUE })
     return when (sort) {
         LocalSort.TITLE -> this
@@ -62,8 +57,7 @@ internal class LocalGroup(val key: String, val tracks: List<Track>)
 internal fun List<Track>.grouped(kind: LocalGroupKind, info: Map<Long, LocalInfo>): List<LocalGroup> {
     val groups = LinkedHashMap<String, Pair<String, MutableList<Track>>>()
     for (t in this) for (name in info[t.id].groupsOf(kind)) groups.getOrPut(name.lowercase()) { name to mutableListOf() }.second += t
-    val key = Alphabet()
-    return groups.values.map { LocalGroup(it.first, it.second) }.sortedBy { key(it.key) }
+    return groups.values.map { LocalGroup(it.first, it.second) }.sortedByName { it.key }
 }
 private fun LocalInfo?.groupsOf(kind: LocalGroupKind): List<String> = when {
     this == null -> emptyList()
@@ -168,15 +162,48 @@ private fun languageName(tag: String): String {
 /** 本地音乐's order. */
 @Composable
 fun LocalSortSheet(onClose: () -> Unit) {
-    val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val scope = rememberCoroutineScope()
-    val chosen = b.settings.settings.collectAsStateWithLifecycle().value.localSort
+    val b = LocalBackend.current
+    SortSheet(LocalSort.entries, b.settings.settings.collectAsStateWithLifecycle().value.localSort, ::sortName, onClose) { sort -> b.settings.update { it.copy(localSort = sort) } }
+}
+
+/** The order of one playlist's songs. */
+@Composable
+fun SongSortSheet(list: Long, onClose: () -> Unit) {
+    val b = LocalBackend.current
+    SortSheet(SongSort.entries, b.settings.settings.collectAsStateWithLifecycle().value.songSorts[list] ?: SongSort.DEFAULT, ::sortName, onClose) { sort ->
+        b.settings.update { it.copy(songSorts = if (sort == SongSort.DEFAULT) it.songSorts - list else it.songSorts + (list to sort)) }
+    }
+}
+
+internal fun sortName(sort: SongSort) = when (sort) {
+    SongSort.DEFAULT -> tx("默认顺序"); SongSort.TITLE -> tx("标题"); SongSort.ARTIST -> tx("歌手"); SongSort.ALBUM -> tx("专辑"); SongSort.DURATION -> tx("时长")
+}
+
+/** What [inOrder] compares, worked out beforehand. */
+internal suspend fun List<Track>.learn(sort: SongSort) = when (sort) {
+    SongSort.TITLE -> Alphabet.learn(map { it.name }); SongSort.ARTIST -> Alphabet.learn(flatMap { listOf(it.artistText, it.name) })
+    SongSort.ALBUM -> Alphabet.learn(map { it.album.name }); else -> {}
+}
+
+internal fun List<Track>.inOrder(sort: SongSort): List<Track> = when (sort) {
+    SongSort.DEFAULT -> this
+    SongSort.TITLE -> sortedByName { it.name }
+    SongSort.ARTIST -> sortedWith(compareBy({ Alphabet.key(it.artistText) }, { Alphabet.key(it.name) }))
+    // (the songs of an album stay as they are in the list)
+    SongSort.ALBUM -> sortedWith(compareBy({ Alphabet.key(it.album.name) }, { it.album.id }))
+    SongSort.DURATION -> sortedByDescending { it.durationMs }
+}
+
+@Composable
+private fun <T> SortSheet(all: List<T>, chosen: T, name: (T) -> String, onClose: () -> Unit, choose: suspend (T) -> Unit) {
+    val ink = LocalInk.current; val p = ink.palette; val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().background(p.bg).padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp)) {
         Txt(tx("排序"), 15.sp, weight = FontWeight.Bold, family = ink.headFont, modifier = Modifier.padding(bottom = 6.dp))
-        for (sort in LocalSort.entries) Row(Modifier.fillMaxWidth().height(46.dp).rule(p.fa, dotted = ink.isC)
-            .tap { scope.launch { b.settings.update { it.copy(localSort = sort) }; onClose() } },
+        for (sort in all) Row(Modifier.fillMaxWidth().height(46.dp).rule(p.fa, dotted = ink.isC)
+            .tap { scope.launch { choose(sort); onClose() } },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Refresh(sort == chosen) { on -> Box(Modifier.size(14.dp).border(1.5.dp, p.fg).padding(3.dp)) { if (on) Box(Modifier.fillMaxSize().background(p.fg)) } }
-            Txt(sortName(sort), 14.sp)
+            Txt(name(sort), 14.sp)
         }
     }
 }

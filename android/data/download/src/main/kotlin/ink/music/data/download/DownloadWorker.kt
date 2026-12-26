@@ -18,6 +18,7 @@ import ink.music.core.model.*
 import ink.music.data.repo.StreamAccess
 import ink.music.data.cloud.StreamUrl
 import ink.music.data.repo.MediaHttp
+import ink.music.data.repo.SettingsStorage
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
@@ -31,6 +32,9 @@ import okhttp3.Request
 internal interface DownloadDependencies {
     fun downloadStore(): DownloadStore
     fun mediaHttp(): MediaHttp
+    fun musicFolder(): MusicFolder
+    fun songPublisher(): SongPublisher
+    fun settingsStorage(): SettingsStorage
 }
 
 class DownloadWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
@@ -42,6 +46,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
         val token = id.toString()
         val entry = store.get(trackId)?.takeIf { it.id == token } ?: return@withContext Result.success()
         val file = store.file(entry)
+        if (entry.state == TransferState.DONE && entry.shared != null) return@withContext Result.success()
         if (file.isFile) {
             store.change(trackId, token) { it.copy(state = TransferState.DONE, progress = 1f, bytes = file.length()) }
             return@withContext Result.success()
@@ -65,7 +70,14 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
                 audio.headers.forEach { (name,value) -> header(name,value) }
             }.build())
             val length = transfer(call, entry, temporary)
-            store.complete(entry, temporary, length)
+            // the phone's own folder, when that is chosen; a song that cannot go there stays in the app
+            val shared = if (services.settingsStorage().current().downloadPlace == DownloadPlace.MUSIC)
+                try { services.songPublisher().publish(entry, temporary) } catch (_: IOException) { null } else null
+            if (shared == null) store.complete(entry, temporary, length)
+            else withContext(NonCancellable) {
+                var kept = false
+                try { kept = store.complete(entry, shared, length) } finally { if (!kept) services.musicFolder().delete(shared) }
+            }
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled

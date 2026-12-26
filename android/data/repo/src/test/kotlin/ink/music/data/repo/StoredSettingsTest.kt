@@ -1,5 +1,8 @@
 package ink.music.data.repo
 
+import ink.music.core.model.PlaylistOrder
+import ink.music.core.model.QQ_ID_BASE
+import ink.music.core.model.SongSort
 import ink.music.core.model.LyricSource
 import ink.music.core.model.enabledLyricSources
 import ink.music.core.model.AppLanguage
@@ -42,6 +45,12 @@ class StoredSettingsTest {
             val saved = storageJson.encodeToString(StoredSettings(settings))
             assertEquals(settings, storageJson.decodeFromString<StoredSettings>(saved).model())
         }
+    }
+
+    @Test fun theOrderOfEachPlaylistIsKept() {
+        assertEquals(emptyMap<Long, SongSort>(), storageJson.decodeFromString<StoredSettings>("{}").model().songSorts)
+        val value = AppSettings(songSorts = mapOf(-101L to SongSort.TITLE, 11L to SongSort.ARTIST), playlistOrder = PlaylistOrder.NAME)
+        assertEquals(value, storageJson.decodeFromString<StoredSettings>(storageJson.encodeToString(StoredSettings(value))).model())
     }
 
     @Test fun oldSettingsKeepTheirValuesAndGetDefaultsForNewFields() {

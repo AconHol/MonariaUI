@@ -45,6 +45,7 @@ sealed interface Route {
     data object CrashLogs : Route
     data class CrashReport(val id: String) : Route
     data object LocalSettings : Route
+    data object DownloadSettings : Route
     /** The songs of one kind (its name), or of one folder (its path). */
     data class LocalGroup(val kind: LocalGroupKind, val key: String) : Route
     data class SongInfo(val trackId: Long) : Route
@@ -67,7 +68,7 @@ val Route.title: String get() = when (this) {
     Route.ImportPlaylist -> tx("导入歌单")
     Route.Sources -> tx("音源管理"); is Route.SourceLog -> tx("调试日志")
     Route.CrashLogs -> tx("崩溃日志"); is Route.CrashReport -> tx("崩溃")
-    Route.Local -> tx("本地音乐"); Route.LocalSettings -> tx("本地音乐设置")
+    Route.Local -> tx("本地音乐"); Route.LocalSettings -> tx("本地音乐设置"); Route.DownloadSettings -> tx("下载设置")
     is Route.LocalGroup -> if (kind == LocalGroupKind.FOLDER) folderName(key) else key
     is Route.SongInfo -> tx("歌曲信息")
 }
@@ -87,6 +88,8 @@ class Nav(start: List<Route> = listOf(Route.Home)) {
     var sheetSleep by mutableStateOf(false)
     /** 本地音乐: the order of the songs. */
     var sheetSort by mutableStateOf(false)
+    /** The playlist whose order is being chosen. */
+    var sortList by mutableStateOf<Long?>(null)
     /** 歌词分享 open for this song, starting at this line. */
     var lyricShare by mutableStateOf<LyricShareReq?>(null)
     var sheetMode by mutableStateOf(false)

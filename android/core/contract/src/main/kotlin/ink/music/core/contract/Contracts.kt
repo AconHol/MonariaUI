@@ -23,7 +23,7 @@ interface LocalLibrary {
     /** 扫到的所有文件夹（含排除的），按路径排序。 */
     val folders: StateFlow<List<LocalFolder>>
     suspend fun setFolderExcluded(path: String, excluded: Boolean)
-    /** 用户用系统文件夹选择器授权的目录（content tree uri）；授权后能读到其中与歌曲同名的歌词文件（lrc、ttml、yrc、qrc、krc、lys、ass 等，安卓 13 起没有授权读不到）。 */
+    /** 用户用系统文件夹选择器授权的目录（content tree uri）；授权后能读到其中与歌曲同名的歌词文件（lrc、ttml、yrc、qrc、krc、lys、ass 等，安卓 13 起没有授权读不到）和图片。v0.28.7：其中系统曲库没有列出的 APE、AIFF 也会加入 state。 */
     val lyricTrees: StateFlow<List<String>>
     suspend fun addLyricTree(uri: String)
     suspend fun removeLyricTree(uri: String)
@@ -157,13 +157,14 @@ interface PlaybackController {
     fun play(queue: List<Track>, startIndex: Int, context: QueueContext)
     fun playNext(track: Track)
     fun enqueue(tracks: List<Track>)
-    fun skipTo(index: Int)
+    /** 换歌（skipTo、next、previous）和跳转（seekTo）时，暂停着的播放器会接着播放；[resume] = false 时保持暂停（一起听照着对方的状态走）。 */
+    fun skipTo(index: Int, resume: Boolean = true)
     fun removeAt(index: Int)
     fun move(from: Int, to: Int)
     fun toggle()
     fun next()
     fun previous()            // 上一首（随机播放时按随机顺序；没有上一首时回到开头）
-    fun seekTo(positionMs: Long)
+    fun seekTo(positionMs: Long, resume: Boolean = true)
     fun setRepeat(mode: RepeatMode)
     fun setSleepTimer(minutes: Int?)       // null 关闭；到点后按设置 sleepWaitSong 立即暂停或播完这首再停（v15）；会关掉睡眠模式
     /**
@@ -193,8 +194,20 @@ interface DownloadRepository {
     fun isDownloaded(trackId: Long): Flow<Boolean>
     suspend fun enqueue(tracks: List<Track>, quality: Quality? = null)   // null 用设置里的下载音质
     suspend fun cancel(trackId: Long)
+    /** 应用内有文件时只删应用内的，导出的那一份留下；直接存入 Music/Monaria 的下载连同文件一起删除。 */
     suspend fun delete(trackId: Long)
+    /**
+     * v0.28.6：把下载完成的歌曲复制到手机的 Music/Monaria 文件夹，以“歌手 - 歌名”命名，写入歌曲信息、封面与歌词。
+     * null 为全部；已经在那里的跳过。离开页面后继续进行。安卓 9 及以下需要先取得存储权限。
+     */
+    suspend fun export(trackIds: List<Long>? = null) {}
+    suspend fun cancelExport() {}
+    /** 没有在导出时为 null。 */
+    val exporting: StateFlow<ExportProgress?> get() = NOT_EXPORTING
+    /** 每次导出结束时发出一次。取消的不发。 */
+    val exported: Flow<ExportResult> get() = kotlinx.coroutines.flow.emptyFlow()
 }
+private val NOT_EXPORTING = kotlinx.coroutines.flow.MutableStateFlow<ExportProgress?>(null)
 
 interface CommentRepository {
     suspend fun count(trackId: Long): Outcome<Int>

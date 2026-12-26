@@ -23,6 +23,7 @@ import ink.music.data.repo.DownloadedAudioLookup
 import ink.music.data.repo.MediaHttp
 import ink.music.data.repo.VersionResolver
 import ink.music.data.repo.SettingsStorage
+import ink.music.playback.codec.LosslessExtractors
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -61,8 +62,8 @@ internal class TrackResolver @Inject constructor(
                     ResolvedAudio(uri.toString(),song.maxQuality,DefaultDataSource.Factory(context))
                 }
                 else -> {
-                    val file = downloads.firstNotNullOfOrNull { it.find(song.id)?.takeIf { local -> local.file.isFile } }
-                    if (file != null) ResolvedAudio(file.file.toURI().toString(),file.quality,DefaultDataSource.Factory(context))
+                    val file = downloads.firstNotNullOfOrNull { it.find(song.id) }
+                    if (file != null) ResolvedAudio(file.uri,file.quality,DefaultDataSource.Factory(context))
                     else pluginAudio(song,config)
                 }
             }
@@ -119,7 +120,7 @@ internal class TrackSourceFactory(
     override fun getSupportedTypes() = intArrayOf(C.CONTENT_TYPE_OTHER)
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource = DeferredTrackSource(mediaItem, resolver, scope) { audio ->
-        val progressive = ProgressiveMediaSource.Factory(audio.dataSource)
+        val progressive = ProgressiveMediaSource.Factory(audio.dataSource, LosslessExtractors())
         drm?.let(progressive::setDrmSessionManagerProvider)
         policy?.let(progressive::setLoadErrorHandlingPolicy)
         val child = progressive.createMediaSource(mediaItem.buildUpon().setUri(audio.uri).setCustomCacheKey(audio.key).build())

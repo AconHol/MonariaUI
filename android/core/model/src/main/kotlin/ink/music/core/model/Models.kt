@@ -102,6 +102,9 @@ fun ReplayGain?.volume(mode: GainMode): Float {
 /** 本地音乐里歌曲的顺序。 */
 enum class LocalSort { TITLE, ARTIST, ALBUM, ADDED, YEAR, DURATION }
 
+/** 歌单页里歌曲的顺序（每个歌单各记一份）。DEFAULT：歌单自己的顺序。按名称时中文按拼音，与英文混排。 */
+enum class SongSort { DEFAULT, TITLE, ARTIST, ALBUM, DURATION }
+
 /** 可排序、逐项启用的全局歌词渠道。文件标签与同目录歌词归 PLATFORM。 */
 enum class LyricSource { PLATFORM, PLUGIN, LX, LRCLIB }
 
@@ -336,12 +339,20 @@ sealed interface DownloadState {
     data class Running(val progress: Float) : DownloadState
     data object Done : DownloadState
     data class Failed(val error: AppError) : DownloadState
+    /** 下载完成过，但文件已不在（在别处删除或移走），可以重新下载。 */
+    data object Missing : DownloadState
 }
-data class DownloadItem(val track: Track, val quality: Quality, val state: DownloadState, val sizeBytes: Long?)
+/** [inMusic]：手机的 Music/Monaria 文件夹里有这首歌的文件（下载时直接存入，或之后导出）。 */
+data class DownloadItem(val track: Track, val quality: Quality, val state: DownloadState, val sizeBytes: Long?, val inMusic: Boolean = false)
+/** 正在导出：已处理的首数与总数；刚开始、还没有数出来时 total 为 0。 */
+data class ExportProgress(val done: Int, val total: Int)
+data class ExportResult(val saved: Int, val failed: Int)
 
 // ---------- 设置 ----------
 enum class ThemeId { A, C, D }
 enum class Transition { INK, ANIM, NONE }       // A 的切换效果：刷屏过渡 / 动画过渡 / 不要效果
+enum class DownloadPlace { APP, MUSIC }          // 下载存放的位置：应用内（其他应用看不到）/ 手机的 Music/Monaria 文件夹
+enum class LyricTag { OFF, LINE, WORD }          // 存入 Music/Monaria 的歌曲文件里写入的歌词：不写入 / 逐行 LRC / 逐字 LRC
 enum class AppLanguage { SYSTEM, ZH, EN }        // 界面语言；SYSTEM 跟随系统（中文以外都用英文）
 enum class EinkMode { AUTO, ON, OFF }            // 墨水屏优化；AUTO 表示识别到墨水屏机型时打开
 
@@ -425,6 +436,9 @@ data class AppSettings(
     val lxOrder: List<String> = emptyList(),
     val lyricOrder: List<LyricSource> = LyricSource.entries,
     val disabledLyricSources: Set<LyricSource> = emptySet(),
+    val downloadPlace: DownloadPlace = DownloadPlace.APP,   // v0.28.6
+    val downloadLyrics: LyricTag = LyricTag.LINE,
+    val songSorts: Map<Long, SongSort> = emptyMap(),        // v0.28.7：没有的歌单为默认顺序
 )
 
 fun List<LxScript>.orderedLx(order: List<String>, first: String?) = filter { it.available && it.type == SourceType.LX }
@@ -511,7 +525,7 @@ val AppSettings.catalogKey: String get() = localSourceId ?: Platform.LOCAL.name
 /** Keep explicitly arranged sections, for each catalog on its own. */
 fun AppSettings.homeOrder(): List<String> = localHomeSections[catalogKey] ?: (DEFAULT_HOME_SECTIONS - "playlists")
 
-enum class PlaylistOrder { DEFAULT, RECENT }   // DEFAULT：网易云的顺序；RECENT：最近打开的在前（“我喜欢的音乐”始终第一）
+enum class PlaylistOrder { DEFAULT, RECENT, NAME }   // DEFAULT：网易云的顺序；RECENT：最近打开的在前；NAME：名称从 A 到 Z，中文按拼音（“我喜欢的音乐”始终第一）
 
 enum class IconStyle { THEME, LINE }   // THEME：C 像素图标、D 点阵图标；LINE：所有主题都用线条图标
 

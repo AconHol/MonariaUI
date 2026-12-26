@@ -32,6 +32,11 @@ class InkApp : Application(), SingletonImageLoader.Factory {
         // the first start after an install: the fonts are unpacked while the splash is up (MainActivity waits for them)
         ink.music.ui.theme.BundledFonts.start(this) { ink.music.ui.CrashLog.record(this, ink.music.ui.CrashKind.FONTS, it) }
         ink.music.ui.CrashLog.start(this)
+        // (made when the first Chinese name is sorted: it takes a moment)
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val pinyin by lazy { android.icu.text.Transliterator.getInstance("Han-Latin; Latin-ASCII") }
+            ink.music.core.contract.Alphabet.latin = { text -> pinyin.transliterate(text) }
+        }
         // home-screen widgets follow playback while the process lives (only does anything when one is placed)
         Widgets.start(this)
     }

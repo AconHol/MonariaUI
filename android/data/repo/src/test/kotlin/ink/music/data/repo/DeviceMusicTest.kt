@@ -32,6 +32,15 @@ class DeviceMusicTest {
         assertEquals(4, rows.included(0, emptySet()).size)
     }
 
+    @Test fun lengthsTheSystemDoesNotKnow() {
+        // an Ogg file with FLAC in it: MediaStore says 0
+        val ogg = row.copy(duration = 0, bitrate = 0, size = 5_000_000, tags = StoredTags(codec = "FLAC", duration = 40_000))
+        assertEquals(40_000L, ogg.model().durationMs); assertEquals(1_000_000L, ogg.info().bitrate)
+        assertEquals(1, listOf(ogg).included(30, emptySet()).size); assertEquals(0, listOf(ogg).included(60, emptySet()).size)
+        // a kind that cannot be played stays out as before
+        assertEquals(0, listOf(ogg.copy(tags = StoredTags(codec = "WMA", duration = 40_000)), row.copy(duration = 0)).included(30, emptySet()).size)
+    }
+
     @Test fun lyricFilesBesideTheSong() {
         assertNotNull(row.lyricMatch("One.live.LRC"))
         assertNull(row.lyricMatch("One.lrc"))
@@ -61,6 +70,58 @@ class DeviceMusicTest {
         assertEquals("Song", numbered.name); assertEquals("未知歌手", numbered.artistText)
         val tagged = row.copy(filename = "A - B.mp3", artist = "Singer", title = "Real").model()
         assertEquals("Real", tagged.name); assertEquals("Singer", tagged.artistText)
+    }
+
+    @Test fun theFilesOwnWordsGoBeforeMediaStores() {
+        val own = StoredTags(title = "正名", artists = listOf("真歌手"), album = "真专辑")
+        val both = row.copy(title = "媒体库的歌名", tags = own).model()
+        assertEquals("正名", both.name); assertEquals("真歌手", both.artistText); assertEquals("真专辑", both.album.name)
+        // two guesses at an old encoding: MediaStore's looks at more of it, unless it is plainly wrong or only the file's name
+        val guess = own.copy(guessed = true)
+        assertEquals("媒体库的歌名", row.copy(title = "媒体库的歌名", tags = guess).model().name)
+        assertEquals("正名", row.copy(title = "ÕýÃû", tags = guess).model().name)
+        assertEquals("正名", row.copy(title = "One.live", tags = guess).model().name)
+        assertEquals("Café", row.copy(title = "Café", tags = guess).model().name)
+        assertEquals("真专辑", row.copy(album = null, tags = guess).model().album.name)
+        assertEquals("Album", row.copy(tags = StoredTags()).model().album.name)
+    }
+
+    @Test fun songsMediaStoreCannotReadGoToTheirAlbum() {
+        // it gives them the folder's name and an id for that
+        val read = row.copy(id = 1, album = "一张专辑", albumId = 70)
+        val unread = row.copy(id = 2, album = "A", albumId = 5, tags = StoredTags(album = "一张专辑"))
+        val other = row.copy(id = 3, album = "A", albumId = 5, tags = StoredTags(album = "另一张"))
+        val same = other.copy(id = 4); val bare = row.copy(id = 5, album = "A", albumId = 5)
+        val albums = listOf(read, unread, other, same, bare).withAlbums()
+        val ids = albums.map { it.model().album.id }
+        assertEquals(listOf(-70L, -70L), ids.take(2)); assertEquals(ids[2], ids[3]); assertEquals(-5L, ids[4])
+        assertTrue(ids[2] < -2 * LOCAL_ARTISTS); assertEquals(Platform.LOCAL, platformOf(ids[2]))
+        assertEquals(albums, albums.withAlbums())
+        // two albums of one name: the maker tells which
+        val a = read.copy(albumArtist = "甲"); val b = read.copy(id = 6, albumId = 71, albumArtist = "乙")
+        val mine = unread.copy(tags = StoredTags(album = "一张专辑", albumArtist = "乙"))
+        assertEquals(-71L, listOf(a, b, mine).withAlbums().last().model().album.id)
+        // the folder's name is not an album whose songs share a cover
+        assertTrue(read.hasAlbum); assertTrue(unread.hasAlbum); assertFalse(bare.hasAlbum); assertFalse(bare.copy(album = null).hasAlbum)
+    }
+
+    @Test fun imagesThatAreTheSongsCover() {
+        assertEquals(0, row.coverMatch("one.LIVE.webp"))
+        assertTrue(row.coverMatch("Cover.jpg")!! < row.coverMatch("folder.PNG")!!)
+        assertNotNull(row.coverMatch("AlbumArt.jpg"))
+        assertNull(row.coverMatch("Another song.jpg")); assertNull(row.coverMatch("cover.txt"))
+    }
+
+    @Test fun tagsReadByAnOlderVersionAreReadAgain() {
+        val file = java.io.File.createTempFile("tags", ".json")
+        try {
+            file.writeText("""{"8":{"modified":0,"size":0,"tags":{"title":"Old"}}}""")
+            val index = TagIndex(file).apply { load() }
+            assertEquals("Old", index.of(row)!!.title); assertTrue(index.outdated(row))
+            index.put(row, StoredTags(title = "New", album = "Album")); index.save(setOf(8))
+            val again = TagIndex(file).apply { load() }
+            assertEquals("New", again.of(row)!!.title); assertFalse(again.outdated(row))
+        } finally { file.delete() }
     }
 
     @Test fun albumOrderIsByDiscThenTrack() {

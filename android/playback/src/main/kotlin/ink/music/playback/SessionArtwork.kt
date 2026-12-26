@@ -119,6 +119,12 @@ private fun applyCoverTint(source: Bitmap, theme: ThemeId): Bitmap {
     return output
 }
 
+/** Plays on from where the player was sent to, also when it was paused. */
+internal fun Player.goOn() {
+    if (playbackState == Player.STATE_IDLE) prepare()
+    if (!playWhenReady) play()
+}
+
 /** Previous song (the previous in shuffle order, or the last one when the list repeats); the start of the only song. */
 internal fun Player.skipBack() {
     if (mediaItemCount == 0) return

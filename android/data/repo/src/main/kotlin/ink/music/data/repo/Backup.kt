@@ -66,7 +66,7 @@ internal data class LocalArchive(
         require(ids.first() == FAVORITES && ids.size == ids.distinct().size)
         require(library.next in -1000000000L until ids.min() && ids.all { it <= FAVORITES })
         fun valid(song: StoredTrack) {
-            if (song.id < 0) require(song.ref == null || song.ref.startsWith("content://media/"))
+            if (song.id < 0) require(song.ref == null || song.ref.startsWith("content://media/") || song.ref.startsWith(UnlistedSongs.DOCUMENTS))
             require(song.duration >= 0)
         }
         for (row in library.rows) {

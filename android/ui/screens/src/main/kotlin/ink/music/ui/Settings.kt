@@ -100,11 +100,16 @@ internal fun choices(scripts: List<LxScript> = emptyList()): Map<String, Choice<
             { s -> listOf(512, 1024, 2048, 4096, 8192).minBy { kotlin.math.abs(it - s.cacheLimitMb) } }, { s, v -> s.copy(cacheLimitMb = v) }),
         "playlistOrder" to Choice(tx("歌单排序"), listOf(
             Triple(PlaylistOrder.DEFAULT, tx("默认顺序"), tx("按创建的先后排列")),
-            Triple(PlaylistOrder.RECENT, tx("最近打开"), tx("最近打开的歌单排在前面，“我喜欢的音乐”始终第一"))), { it.playlistOrder }, { s, v -> s.copy(playlistOrder = v) }),
+            Triple(PlaylistOrder.RECENT, tx("最近打开"), tx("最近打开的歌单排在前面，“我喜欢的音乐”始终第一")),
+            Triple(PlaylistOrder.NAME, tx("名称"), tx("从 A 到 Z，中文按拼音与英文混排，“我喜欢的音乐”始终第一"))), { it.playlistOrder }, { s, v -> s.copy(playlistOrder = v) }),
         "language" to Choice(tx("语言"), listOf(Triple(AppLanguage.SYSTEM, tx("跟随系统"), null), Triple(AppLanguage.ZH, "中文", null), Triple(AppLanguage.EN, "English", null)),
             { it.language }, { s, v -> s.copy(language = v) }),
         "stream" to Choice(tx("在线播放音质"), q.map { Triple(it.first, it.second, qs[it.first]) }, { it.streamQuality }, { s, v -> s.copy(streamQuality = v) }),
         "download" to Choice(tx("下载音质"), q.map { Triple(it.first, it.second, qs[it.first]) }, { it.downloadQuality }, { s, v -> s.copy(downloadQuality = v) }),
+        "downloadPlace" to Choice(tx("下载位置"), listOf(Triple(DownloadPlace.APP, tx("应用内"), null), Triple(DownloadPlace.MUSIC, "Music/Monaria", null)),
+            { it.downloadPlace }, { s, v -> s.copy(downloadPlace = v) }),
+        "downloadLyrics" to Choice(tx("写入歌词"), listOf(Triple(LyricTag.OFF, tx("不写入"), null), Triple(LyricTag.LINE, tx("逐行"), null), Triple(LyricTag.WORD, tx("逐字"), null)),
+            { it.downloadLyrics }, { s, v -> s.copy(downloadLyrics = v) }),
     )
 }
 
@@ -407,8 +412,7 @@ fun SettingsSectionPage(nav: Nav, r: Route.SettingsSection) {
                     }
                     SettingRow(tx("定时关闭：播完整首再停"), tx("定时或睡眠到点后，等当前这首播完再停止；关闭则立即暂停。睡眠在播放页的定时里选择。"), sw = s.sleepWaitSong) { set { it.copy(sleepWaitSong = !it.sleepWaitSong) } }
                     Group(tx("下载"))
-                    choiceRow("download")
-                    SettingRow(tx("只在 Wi-Fi 下下载"), sw = s.downloadOnWifiOnly) { set { it.copy(downloadOnWifiOnly = !it.downloadOnWifiOnly) } }
+                    DownloadSettingRows(nav)
                 }
                 "lyrics" -> {
                     SettingRow(tx("逐字歌词"), tx("歌曲提供逐字时间轴时逐字显示；否则突出显示当前行。"), sw = s.wordByWordLyrics) { set { it.copy(wordByWordLyrics = !it.wordByWordLyrics) } }

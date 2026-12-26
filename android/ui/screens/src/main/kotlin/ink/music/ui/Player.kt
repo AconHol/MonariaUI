@@ -668,8 +668,7 @@ fun LyricColumn(ly: Lyrics?, idx: Int, anchor: Float, modifier: Modifier = Modif
                     var x = 0f; while (x < size.width) { drawRect(p.mu, Offset(x, 0f), Size(3.dp.toPx(), size.height)); x += 6.dp.toPx() }
                 }
                 Box(Modifier.size(28.dp).border(1.dp, p.fg).background(p.bg).tap {
-                    // the key is a play key: from this line, playing (it only moved the position while paused)
-                    b.playback.seekTo(l.startMs); if (!b.playback.state.value.isPlaying) b.playback.toggle(); browsing = false
+                    b.playback.seekTo(l.startMs); browsing = false
                 }, contentAlignment = Alignment.Center) {
                     Icon(Ic.play, size = 14.dp, style = IcStyle.Fill)
                 }

@@ -204,6 +204,22 @@ class FakeBackend(
         }
         override suspend fun cancel(trackId: Long) = delete(trackId)
         override suspend fun delete(trackId: Long) = downloadsFlow.update { l -> l.filter { it.track.id != trackId } }
+        override val exporting = MutableStateFlow<ExportProgress?>(null)
+        override val exported = kotlinx.coroutines.flow.MutableSharedFlow<ExportResult>(extraBufferCapacity = 4)
+        private var export: kotlinx.coroutines.Job? = null
+        override suspend fun export(trackIds: List<Long>?) {
+            val waiting = downloadsFlow.value.filter { it.state == DownloadState.Done && !it.inMusic && (trackIds == null || it.track.id in trackIds) }
+            export = scope.launch {
+                try {
+                    waiting.forEachIndexed { i, item ->
+                        exporting.value = ExportProgress(i, waiting.size); delay(900)
+                        downloadsFlow.update { l -> l.map { if (it.track.id == item.track.id) it.copy(inMusic = true) else it } }
+                    }
+                } finally { exporting.value = null }
+                exported.emit(ExportResult(waiting.size, 0))
+            }
+        }
+        override suspend fun cancelExport() { export?.cancel() }
     }
 
     val settings = object : SettingsRepository {
@@ -300,8 +316,10 @@ class FakePlayback(private val clock: () -> Long, private val scope: CoroutineSc
             isBuffering = index >= 0, speed = if (index >= 0) 0f else st.speed, bufferedMs = 0,
         )
     }
-    private fun advance(auto: Boolean) = s.update { st ->
-        if (st.queue.isEmpty()) return@update st
+    private fun advance(auto: Boolean) = s.update { now ->
+        if (now.queue.isEmpty()) return@update now
+        // a paused player goes on with the new song
+        val st = now.copy(isPlaying = true)
         when {
             auto && st.repeat == RepeatMode.ONE -> at(st.index, st)
             st.repeat == RepeatMode.SHUFFLE && st.queue.size > 1 -> at((st.queue.indices - st.index).random(), st)
@@ -361,7 +379,7 @@ class FakePlayback(private val clock: () -> Long, private val scope: CoroutineSc
     override fun forget(id: String) = show(kept.value.filter { it.shown.id != id })
     override fun playNext(track: Track) = s.update { it.copy(queue = it.queue.toMutableList().apply { add(it.index + 1, track) }) }
     override fun enqueue(tracks: List<Track>) = s.update { it.copy(queue = it.queue + tracks) }
-    override fun skipTo(index: Int) = s.update { at(index, it.copy(isPlaying = true)) }
+    override fun skipTo(index: Int, resume: Boolean) = s.update { at(index, it.copy(isPlaying = resume || it.isPlaying)) }
     override fun removeAt(index: Int) = s.update { st ->
         if (index == st.index || st.queue.size < 2) st
         else st.copy(queue = st.queue.filterIndexed { i, _ -> i != index }, index = if (index < st.index) st.index - 1 else st.index)
@@ -374,9 +392,9 @@ class FakePlayback(private val clock: () -> Long, private val scope: CoroutineSc
     override fun next() = advance(auto = false)
     override fun previous() = s.update { st ->
         if (st.queue.isEmpty()) st.copy(positionMs = 0, positionAtElapsedMs = clock())
-        else at((st.index - 1 + st.queue.size) % st.queue.size, st)
+        else at((st.index - 1 + st.queue.size) % st.queue.size, st.copy(isPlaying = true))
     }
-    override fun seekTo(positionMs: Long) = s.update { it.copy(positionMs = positionMs.coerceIn(0, it.durationMs), positionAtElapsedMs = clock()) }
+    override fun seekTo(positionMs: Long, resume: Boolean) = s.update { it.copy(positionMs = positionMs.coerceIn(0, it.durationMs), positionAtElapsedMs = clock(), isPlaying = it.isPlaying || resume && it.queue.isNotEmpty()) }
     override fun setPlaybackRate(rate: Float) {
         val supported = validPlaybackRate(rate) ?: return
         s.update { freeze(it).copy(speed = if (it.isBuffering) 0f else supported) }
