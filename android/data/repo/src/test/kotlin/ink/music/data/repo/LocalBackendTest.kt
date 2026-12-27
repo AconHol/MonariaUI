@@ -202,6 +202,17 @@ class LocalBackendTest {
         assertTrue("no plugin to read the link", library.importPlaylist("https://example.invalid/1") is Outcome.Failure)
     }
 
+    @Test fun recentsCanBeTakenOutOneOrAll() = runBlocking {
+        val history = LocalListeningHistory(database, dao)
+        fun song(id: Long) = Track(id, "Song $id", listOf(ArtistRef(1, "A")), AlbumRef(1, "B", null), 1_000, Fee.FREE, Quality.HIGHER, true, null)
+        suspend fun ids() = history.observe(LOCAL_ACCOUNT_ID).first().map { it.id }
+        for (i in 1L..4L) history.record(LOCAL_ACCOUNT_ID, song(i), i * 10)
+        history.remove(LOCAL_ACCOUNT_ID, 3); assertEquals(listOf(4L, 2L, 1L), ids())
+        history.record(LOCAL_ACCOUNT_ID, song(3)); assertEquals(listOf(3L, 4L, 2L, 1L), ids())
+        history.remove(LOCAL_ACCOUNT_ID, null); assertTrue(ids().isEmpty())
+        history.record(LOCAL_ACCOUNT_ID, song(1)); assertEquals(listOf(1L), ids())
+    }
+
     @Test fun boundedEntriesEvictLeastRecentlyUsedWithoutChangingSaveTime() = runBlocking {
         for ((prefix, limit) in listOf("playlist:0" to 60, "lyrics" to 300, "album:0" to 30, "artist:0" to 30)) {
             for (id in 1..limit) cache.put("$prefix:$id", "value $id")

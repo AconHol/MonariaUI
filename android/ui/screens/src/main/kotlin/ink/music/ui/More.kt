@@ -63,7 +63,8 @@ fun EntityRow(cover: String?, title: String, sub: String, round: Boolean = false
 
 /** Shared body for album, artist, recent and similar track lists. */
 @Composable
-internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composable () -> Unit, List<Track>>>?, ctx: (List<Track>) -> QueueContext) {
+internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composable () -> Unit, List<Track>>>?, tool: (@Composable (List<Track>) -> Unit)? = null, empty: String? = null,
+                           ctx: (List<Track>) -> QueueContext) {
     val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf("") }
     var finding by remember { mutableStateOf(false) }
@@ -86,12 +87,15 @@ internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composa
                     Row(Modifier.fillMaxWidth().rule(p.ln).padding(vertical = 6.dp).tap { if (tracks.isNotEmpty()) { b.playback.play(tracks, 0, c); nav.go(Route.Player) } },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         Box(Modifier.size(26.dp).background(p.fg), contentAlignment = Alignment.Center) { Icon(Ic.play, size = 14.dp, color = p.bg, style = IcStyle.Fill) }
-                        Txt(tx("播放全部"), 14.sp, weight = FontWeight.Bold); Txt(txf("%d 首", tracks.size), 11.sp, color = p.mu)
-                        Spacer(Modifier.weight(1f))
+                        Txt(tx("播放全部"), 14.sp, weight = FontWeight.Bold)
+                        if (tool == null) { Txt(txf("%d 首", tracks.size), 11.sp, color = p.mu); Spacer(Modifier.weight(1f)) }
+                        else { Refresh(tracks.size, Modifier.weight(1f)) { Txt(txf("%d 首", it), 11.sp, color = p.mu) }; tool(tracks) }
                     }
                 }
             }
         }
+        if (empty != null && data is Outcome.Success && shownRows.isEmpty() && tracks.isEmpty())
+            item { Appear { Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) { Txt(empty, 12.sp, color = p.mu) } } }
         (data as? Outcome.Success)?.value?.second?.let { tracks ->
             if (finding || tracks.size >= FILTER_FROM) stickyHeader { Box(Modifier.fillMaxWidth().background(p.bg)) { Appear { FilterField(filter, autoFocus = finding) { filter = it } } } }
             trackList(shownRows, ctx(tracks), playingId, liked, b, scope, playAll = shownNow)
@@ -331,12 +335,27 @@ fun NewSongsPage(nav: Nav) {
     TrackListPage(nav, tx("新歌速递"), data) { QueueContext(QueueContext.Type.CUSTOM, null, tx("新歌速递")) }
 }
 
+/** 清空: the first tap asks, the second does it. Left alone, it goes back to what it was. */
+@Composable
+private fun ClearKey(shown: Boolean, onClear: () -> Unit) {
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(asked, shown) { if (asked) { if (shown) kotlinx.coroutines.delay(4_000); asked = false } }
+    Refresh(if (!shown) 0 else if (asked) 2 else 1, Modifier.heightIn(min = 38.dp), contentAlignment = Alignment.CenterEnd) { state ->
+        if (state != 0) Box(Modifier.height(38.dp).tap { if (asked) onClear() else asked = true }.padding(horizontal = 4.dp), contentAlignment = Alignment.CenterEnd) {
+            Txt(if (state == 2) tx("确认清空") else tx("清空"), 11.sp, weight = if (state == 2) FontWeight.Bold else FontWeight.Normal, color = if (state == 2) LocalInk.current.palette.fg else LocalInk.current.palette.mu)
+        }
+    }
+}
+
 @Composable
 fun RecentPage(nav: Nav) {
     val b = LocalBackend.current
     val recent by remember(b) { b.user.recentTracks() }.collectAsStateWithLifecycle(null)
     val data = recent?.let { Outcome.Success<Pair<@Composable () -> Unit, List<Track>>>(Pair({}, it)) }
-    TrackListPage(nav, tx("最近播放"), data) { QueueContext(QueueContext.Type.RECENT, null, tx("最近播放")) }
+    val scope = rememberCoroutineScope()
+    // (the list is empty for a moment before it is read)
+    val none by produceState(false, recent?.isEmpty()) { value = false; if (recent?.isEmpty() == true) { kotlinx.coroutines.delay(250); value = true } }
+    TrackListPage(nav, tx("最近播放"), data, tool = { ClearKey(it.isNotEmpty()) { scope.launch { b.user.clearRecent() } } }, empty = if (none) tx("还没有播放记录") else null) { QueueContext(QueueContext.Type.RECENT, null, tx("最近播放")) }
 }
 
 @Composable
@@ -511,6 +530,7 @@ fun TrackMenu(nav: Nav, t: Track) {
                         }
                     }
                 }
+                if (nav.top == Route.Recent) item(Ic.close, tx("从最近播放移除")) { scope.launch { b.user.removeRecent(t.id); close() } }
                 item(Ic.play, tx("下一首播放")) { b.playback.playNext(t); close() }
                 // (they could not be read: read them again, and the list, or why not, comes in when that is done)
                 if (own && Feature.EDIT_PLAYLISTS in cur) item(Ic.plus, tx("加到歌单")) { when (mine) { null -> wantPick = true; is Outcome.Failure -> { minePass++; wantPick = true }; else -> picking = true } }

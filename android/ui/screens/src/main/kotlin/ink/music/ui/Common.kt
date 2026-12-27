@@ -94,6 +94,7 @@ import ink.music.ui.theme.LocalMarkPictures
 import ink.music.ui.theme.pictureMarker
 import ink.music.ui.theme.pictureRect
 import ink.music.ui.theme.morphPart
+import ink.music.ui.theme.multiplyBlend
 import ink.music.ui.theme.rememberMorphPart
 import ink.music.ui.theme.grainFade
 import ink.music.ui.theme.LocalPageHidden
@@ -143,6 +144,7 @@ data class Backend(
     val comments: CommentRepository,
     val local: LocalLibrary,      // v16
     val sources: AudioSources,    // v16
+    val updates: AppUpdates? = null,
 )
 
 val LocalBackend = staticCompositionLocalOf<Backend> { error("Backend not provided") }
@@ -909,11 +911,11 @@ private fun Modifier.coverSurface(ink: InkStyle): Modifier = this
     .drawWithContent {
         drawContent()
         val p = ink.palette
-        if (!(ink.backlight && !ink.isA)) drawRect(p.bg, blendMode = BlendMode.Multiply)
+        if (!(ink.backlight && !ink.isA)) drawRect(p.bg, blendMode = multiplyBlend)
         when {
             ink.isA -> {
                 // paper fibres: the grain darkens the ink a little where pigment pooled
-                drawRect(paperGrainBrush(), blendMode = BlendMode.Multiply)
+                drawRect(paperGrainBrush(), blendMode = multiplyBlend)
             }
             else -> {
                 val e = 3.dp.toPx()

@@ -1130,15 +1130,17 @@ private val PLAIN_LAYER by lazy(LazyThreadSafetyMode.NONE) { androidx.compose.ui
 // One shader per morph variant: a RenderEffect takes a copy of the uniforms when it is made (Skia's runtime image
 // filter copies the builder), so each layer sets its own values and makes its own effect every frame. Made ahead, off
 // the main thread ([warmInkMorph]); null when a shader cannot be built (the morph falls back to a fade).
-private val morphShaders = arrayOfNulls<android.graphics.RuntimeShader>(4)
+// (in an object of its own: the array's type is a class of Android 13, made with this file's other values it ends the app
+// at once before that)
+private object MorphApi33 { val shaders = arrayOfNulls<android.graphics.RuntimeShader>(4) }
 private var morphFailed = false
 private fun sharedMorph(hasParts: Boolean, hasMotion: Boolean): android.graphics.RuntimeShader? {
     val idx = (if (hasParts) 1 else 0) + (if (hasMotion) 2 else 0)
-    morphShaders[idx]?.let { return it }
+    MorphApi33.shaders[idx]?.let { return it }
     if (morphFailed) return null
     val v = MorphShaders.Variant.entries[idx]
     val made = runCatching { android.graphics.RuntimeShader(MorphShaders.buildSksl(v.hasParts, v.hasMotion)) }.getOrNull()
-    if (made == null) morphFailed = true else morphShaders[idx] = made
+    if (made == null) morphFailed = true else MorphApi33.shaders[idx] = made
     return made
 }
 
@@ -1147,12 +1149,13 @@ private val grainFadeCache = HashMap<String, androidx.compose.ui.graphics.Render
 /** Compiles the ink morph's shaders ahead, off the main thread (the first morph would otherwise stutter). */
 suspend fun warmInkMorph() {
     if (!runtimeShaders || morphFailed) return
-    if (morphShaders.all { it != null }) return
+    val shaders = MorphApi33.shaders
+    if (shaders.all { it != null }) return
     val made = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         MorphShaders.Variant.entries.map { v -> runCatching { android.graphics.RuntimeShader(MorphShaders.buildSksl(v.hasParts, v.hasMotion)) }.getOrNull() }
     }
     if (made.any { it == null }) morphFailed = true
-    else for (i in morphShaders.indices) if (morphShaders[i] == null) morphShaders[i] = made[i]
+    else for (i in shaders.indices) if (shaders[i] == null) shaders[i] = made[i]
 }
 
 /** 墨迹消散's own settings, read by every morph (set from the app's settings). */

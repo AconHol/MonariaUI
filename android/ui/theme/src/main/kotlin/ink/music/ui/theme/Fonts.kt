@@ -36,7 +36,9 @@ internal object FontChains {
         PlatformFont.Builder(b.duplicate()).setWeight(weight.coerceIn(1, 1000)).apply { if (axes != null) setFontVariationSettings(axes) }.build()
     }.getOrNull()
 
-    private fun fallbacks(ctx: Context, w: Int): List<PlatformFont?> = listOf(
+    // (nothing at all before Android 10: a list is an array of platform fonts first, and Android 8 and 9, which have no such
+    // class, ended the app at its first text)
+    private fun fallbacks(ctx: Context, w: Int): List<PlatformFont?> = if (Build.VERSION.SDK_INT < 29) emptyList() else listOf(
         font(ctx, "noto_serif_latin.ttf", w, "'wght' $w"),
         font(ctx, if (w >= 600) "nanum_myeongjo_bold.ttf" else "nanum_myeongjo.ttf", w),
         font(ctx, "noto_serif_thai.ttf", w, "'wght' $w"),
@@ -70,11 +72,10 @@ internal object FontChains {
         }
     }
 
-    /** Android 8 and 9: the single bundled font, weight applied by the platform. */
-    private fun legacy(ctx: Context, name: String, w: Int): Typeface {
-        val base = BundledFonts.typeface(ctx, name) ?: if (name == BundledFonts.PIXEL) Typeface.MONOSPACE else Typeface.SERIF
-        return if (Build.VERSION.SDK_INT >= 28) Typeface.create(base, w, false) else Typeface.create(base, if (w >= 600) Typeface.BOLD else Typeface.NORMAL)
-    }
+    /** Android 8 and 9: the single bundled font (the serif at its weight), then the system's fonts. */
+    private fun legacy(ctx: Context, name: String, w: Int): Typeface =
+        if (name == BundledFonts.PIXEL) BundledFonts.typeface(ctx, name) ?: Typeface.MONOSPACE
+        else BundledFonts.typeface(ctx, name, w) ?: Typeface.create(Typeface.SERIF, if (w >= 600) Typeface.BOLD else Typeface.NORMAL)
 }
 
 /** A Compose font whose typeface is one of the chains above. */

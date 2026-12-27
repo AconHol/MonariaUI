@@ -39,7 +39,7 @@ Monaria Local 没有服务器，也没有账号：全部代码和数据都在手
 | `core/contract` | 共享 | 接口 | `core:model` |
 | `core/model` | 共享 | 数据类、歌词解析 | 无（纯 Kotlin） |
 | `core/testing` | 样例 | 全部接口的样例实现，供 fake 版和测试使用 | `core:contract` |
-| `data/repo` | 数据 | 本地歌曲与标签、歌单与喜欢、Room 缓存、DataStore、歌词来源、版本匹配、备份 | `core:contract`、`data:cloud`、`data:lx` |
+| `data/repo` | 数据 | 本地歌曲与标签、歌单与喜欢、Room 缓存、DataStore、歌词来源、版本匹配、备份、检查更新 | `core:contract`、`data:cloud`、`data:lx` |
 | `data/cloud` | 数据 | 把 MusicFree 插件接成曲库 | `core:model` |
 | `data/lx` | 数据 | 洛雪脚本和 MusicFree 插件的运行环境，在单独的进程 `:lx` 里 | `core:contract` |
 | `data/download` | 数据 | WorkManager 下载 | `core:contract`、`data:repo` |

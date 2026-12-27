@@ -76,6 +76,8 @@ class FakeBackend(
         override suspend fun myPlaylists() = ok(listOf(favorites.summary) + lists.values.map { it.summary })
         override suspend fun subscribedPlaylists() = ok(emptyList<PlaylistSummary>())
         override fun recentTracks(): Flow<List<Track>> = recent
+        override suspend fun removeRecent(trackId: Long) = recent.update { list -> list.filterNot { it.id == trackId } }
+        override suspend fun clearRecent() { recent.value = emptyList() }
     }
 
     // each fetch of these answers a little differently (the list turned by one) and a little later, as the real

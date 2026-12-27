@@ -17,6 +17,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,8 +44,11 @@ data class CacheEntry(
     @ColumnInfo(defaultValue = "0") val accessOrder: Long = 0,
 )
 
+/** With an empty [track], a mark: this song (or with the id [CLEARED] everything) was taken out at [playedAt]. */
 @Entity(tableName = "recent_tracks", primaryKeys = ["accountId", "trackId"])
 data class RecentEntry(val accountId: Long, val trackId: Long, val playedAt: Long, val track: String)
+
+private const val CLEARED = 0L
 
 @Dao
 interface BackendDao {
@@ -79,7 +83,7 @@ interface BackendDao {
     """)
     suspend fun clearAccountCache(owner: Long)
 
-    @Query("SELECT * FROM recent_tracks WHERE accountId = :account ORDER BY playedAt DESC LIMIT 100")
+    @Query("SELECT * FROM recent_tracks WHERE accountId = :account AND track != '' ORDER BY playedAt DESC LIMIT 100")
     fun recent(account: Long): Flow<List<RecentEntry>>
 
     @Query("SELECT * FROM recent_tracks WHERE accountId = :account AND trackId = :id")
@@ -88,9 +92,17 @@ interface BackendDao {
     @Query("DELETE FROM recent_tracks WHERE accountId = :account")
     suspend fun clearRecent(account: Long)
 
+    @Query("DELETE FROM recent_tracks WHERE accountId = :account AND trackId = :id")
+    suspend fun removeRecent(account: Long, id: Long)
+
     @Upsert suspend fun addRecent(entry: RecentEntry)
 
-    @Query("DELETE FROM recent_tracks WHERE accountId = :account AND trackId NOT IN (SELECT trackId FROM recent_tracks WHERE accountId = :account ORDER BY playedAt DESC LIMIT 100)")
+    /** The last 100 songs, and as many marks. */
+    @Query("""
+        DELETE FROM recent_tracks WHERE accountId = :account AND trackId != 0
+            AND trackId NOT IN (SELECT trackId FROM recent_tracks WHERE accountId = :account AND track != '' ORDER BY playedAt DESC LIMIT 100)
+            AND trackId NOT IN (SELECT trackId FROM recent_tracks WHERE accountId = :account AND track = '' ORDER BY playedAt DESC LIMIT 100)
+    """)
     suspend fun trimRecent(account: Long)
 }
 
@@ -122,15 +134,32 @@ internal val cacheMigration = object : Migration(1, 2) {
 
 @Singleton
 class LocalListeningHistory @Inject constructor(private val database: BackendDatabase, private val dao: BackendDao) {
-    suspend fun record(accountId: Long?, track: Track, timestamp: Long = System.currentTimeMillis()) {
+    /** [time]: when a server says it was played; without one it is playing now. */
+    suspend fun record(accountId: Long?, track: Track, time: Long? = null) {
         val account = accountId ?: 0L
         cacheIo {
             database.withTransaction {
                 val old = dao.recentTrack(account, track.id)
-                if (old == null || timestamp >= old.playedAt) {
+                val cleared = dao.recentTrack(account, CLEARED)
+                // (the server's clock can be ahead of this phone's: what plays now is still the latest)
+                val timestamp = time ?: maxOf(System.currentTimeMillis(), old?.playedAt ?: 0L, (cleared?.playedAt ?: 0L) + 1)
+                if ((old == null || timestamp >= old.playedAt) && (cleared == null || timestamp > cleared.playedAt)) {
                     dao.addRecent(RecentEntry(account, track.id, timestamp, storageJson.encodeToString(StoredTrack(track))))
                 }
                 dao.trimRecent(account)
+            }
+        }
+    }
+
+    /** Takes one song out, or all. [marked]: a server lists them too, and what it says of before now does not count. */
+    suspend fun remove(accountId: Long?, trackId: Long?, marked: Boolean = false) {
+        val account = accountId ?: 0L
+        cacheIo {
+            database.withTransaction {
+                val last = if (trackId == null) dao.recent(account).first().firstOrNull() else dao.recentTrack(account, trackId)
+                val now = maxOf(System.currentTimeMillis(), (last?.playedAt ?: 0L) + 1)
+                if (trackId == null) dao.clearRecent(account) else dao.removeRecent(account, trackId)
+                if (marked) dao.addRecent(RecentEntry(account, trackId ?: CLEARED, now, ""))
             }
         }
     }

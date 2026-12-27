@@ -49,9 +49,14 @@ object BundledFonts {
         runCatching { RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) } }.getOrNull()
     }
 
-    /** The font [name] on its own, without the fallback chain of [FontChains] (the lyric cards). */
-    fun typeface(ctx: Context, name: String): Typeface? = runCatching {
-        if (Build.VERSION.SDK_INT < 29) return store(ctx).file(name)?.let { Typeface.Builder(it).build() }
+    /**
+     * The font [name] on its own, without the fallback chain of [FontChains] (the lyric cards). [weight]: Android 8 and 9
+     * only, a variable font at that weight (it comes at its lightest otherwise).
+     */
+    fun typeface(ctx: Context, name: String, weight: Int? = null): Typeface? = runCatching {
+        if (Build.VERSION.SDK_INT < 29) return store(ctx).file(name)?.let { f ->
+            Typeface.Builder(f).apply { if (weight != null) setFontVariationSettings("'wght' $weight").setWeight(weight) }.build()
+        }
         val font = PlatformFont.Builder(map(ctx, name) ?: return null).build()
         Typeface.CustomFallbackBuilder(PlatformFamily.Builder(font).build()).setStyle(font.style).build()
     }.getOrNull()

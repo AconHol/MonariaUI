@@ -35,6 +35,7 @@ abstract class RepositoryBindings {
     @Binds internal abstract fun lyrics(impl: LiveLyricsRepository): LyricsRepository
     @Binds internal abstract fun comments(impl: LiveCommentRepository): CommentRepository
     @Binds internal abstract fun settings(impl: LiveSettingsRepository): SettingsRepository
+    @Binds internal abstract fun updates(impl: GitHubUpdates): AppUpdates
     @Multibinds internal abstract fun cacheControls(): Set<StreamCacheControl>
 }
 

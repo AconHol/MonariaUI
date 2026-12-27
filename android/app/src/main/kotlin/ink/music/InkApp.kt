@@ -21,7 +21,7 @@ class InkApp : Application(), SingletonImageLoader.Factory {
 
     override fun attachBaseContext(base: android.content.Context) {
         super.attachBaseContext(base)
-        ink.music.ui.CrashLog.install(this)   // before anything else can fail
+        ink.music.ui.CrashLog.install(this) { StartFailureActivity.show(this) }   // before anything else can fail
     }
 
     override fun onCreate() {

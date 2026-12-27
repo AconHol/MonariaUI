@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCompositionContext
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.ComposeView
@@ -48,8 +49,18 @@ internal val forceLegacyScreen: Boolean by lazy {
 /**
  * RuntimeShader effects (the ink morph, the corona, the borderless cover, the ink wash...): Android 13 and up. Off with
  * the debug property too, so a newer device shows what an older one draws (their fallbacks), 兼容渲染 included.
+ *
+ * Ask it around `remember` or `lazy`, never inside: `if (runtimeShaders) remember { RuntimeShader(…) } else null`. What
+ * comes out of those is cast to RuntimeShader, and a cast looks for the class even when the value is null: before
+ * Android 13 that ends the app (tools/check-old-android.py looks for it; the debug property does not show it).
  */
 val runtimeShaders: Boolean get() = Build.VERSION.SDK_INT >= 33 && !forceLegacyScreen
+
+/**
+ * The paper laid over a picture. Before Android 10 Compose has no Multiply and quietly draws SrcOver instead (the paper's
+ * fibre covered the whole cover); an opaque colour over a picture comes out the same with Modulate, which it has.
+ */
+val multiplyBlend: BlendMode = if (Build.VERSION.SDK_INT >= 29) BlendMode.Multiply else BlendMode.Modulate
 
 /** The 兼容渲染 setting, provided by the shell. */
 val LocalLegacyScreen = androidx.compose.runtime.staticCompositionLocalOf { false }

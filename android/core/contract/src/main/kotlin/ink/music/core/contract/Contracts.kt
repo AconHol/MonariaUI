@@ -71,6 +71,9 @@ interface UserRepository {
     suspend fun cachedSubscribedPlaylists(): Cached<List<PlaylistSummary>>? = null
     /** 最近播放：本机记录和账号记录合并，按时间倒序。 */
     fun recentTracks(): Flow<List<Track>>
+    /** 从最近播放里移除一首，或清空。只改本机的记录：平台上的不动，之后也不再合并回来，再次播放时重新出现。 */
+    suspend fun removeRecent(trackId: Long)
+    suspend fun clearRecent()
 }
 
 interface DiscoverRepository {

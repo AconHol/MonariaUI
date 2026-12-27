@@ -16,6 +16,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import ink.music.core.contract.*
 import ink.music.core.model.ThemeId
 import ink.music.ui.Backend
+import ink.music.ui.CrashLog
 import ink.music.ui.Entrance
 import ink.music.ui.InkMusicApp
 import ink.music.ui.theme.BundledFonts
@@ -42,8 +43,10 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var comments: CommentRepository
     @Inject lateinit var local: LocalLibrary
     @Inject lateinit var sources: AudioSources
+    @Inject lateinit var updates: AppUpdates
     
     override fun onCreate(savedInstanceState: Bundle?) {
+        CrashLog.opening = true
         val splash = installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -81,7 +84,7 @@ class MainActivity : ComponentActivity() {
 
         val backend = Backend(
             auth, user, discover, playlists, catalog, search, lyrics, playback, downloads, settings, comments,
-            local, sources,
+            local, sources, updates,
         )
         // desktop lyric window: follows the setting (and the overlay permission, checked again on resume)
         lifecycleScope.launch {
@@ -111,6 +114,7 @@ class MainActivity : ComponentActivity() {
         }
         if (fresh) openFrom(intent)
         fun show() {
+            window.decorView.postDelayed({ CrashLog.opening = false }, 10_000)
             // safety net: some launches (from a notification, a widget, etc.) never show a splash
             if (fresh) window.decorView.postDelayed({ Entrance.open() }, 1500)
             setContent {
@@ -145,6 +149,13 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(Widgets.OPEN_PLAYLIST); intent.removeExtra(Widgets.OPEN_PLAYER)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Before Android 11 the system forgets that its bar is hidden once another app or its own shade was in front,
+        // and draws it over the app's own when this window is back
+        if (hasFocus && Build.VERSION.SDK_INT < 30) WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.statusBars())
+    }
+
     override fun onStart() {
         super.onStart()
         InkGlowWindow.away(false)
@@ -152,6 +163,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        CrashLog.opening = false
         // out of sight (not a rotation, not the screen going off): 墨韵律动 can follow over other apps
         if (!isChangingConfigurations && getSystemService(android.os.PowerManager::class.java)?.isInteractive != false) InkGlowWindow.away(true)
     }

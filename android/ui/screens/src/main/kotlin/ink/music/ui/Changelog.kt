@@ -14,6 +14,19 @@ class Release(val version: String, val date: String, val zh: List<String>, val e
 
 /** Every release, newest first. Add an entry (and bump versionCode / versionName in app/build.gradle.kts) each update. */
 val CHANGELOG = listOf(
+    Release("0.28.8", "2026-12-27", listOf(
+        "修复 Android 12 及更低版本的设备上，应用打开后立即崩溃的问题。",
+        "新增启动失败页面：应用打开后随即崩溃时，将直接显示崩溃日志，可导出、复制或重新打开应用。",
+        "完善崩溃日志：Android 10 及更低版本的设备同样可记录原生代码崩溃。",
+        "最近播放新增移除单首歌曲与清空列表，仅影响本机记录。",
+        "新增检查更新：每天自动检查一次 GitHub 上的新版本，发现后提示一次；可在「关于」中手动检查或关闭自动检查。",
+    ), listOf(
+        "Fixed the app crashing as soon as it was opened on Android 12 and earlier.",
+        "Added a page for a failed start: when the app crashes right after opening, its crash log is shown at once and can be exported or copied, and the app opened again.",
+        "Improved the crash log: crashes in native code are now recorded on Android 10 and earlier too.",
+        "Recently played songs can be removed one at a time, or the whole list cleared. Only the record on this device changes.",
+        "Added a check for updates: once a day the app looks for a new version on GitHub and tells you once when there is one. It can be checked by hand, or turned off, under About.",
+    )),
     Release("0.28.7", "2026-12-26", listOf(
         "新增播放 APE、ALAC 与 AIFF 格式的歌曲，解码由应用完成，不依赖系统。",
         "系统曲库未收录的 APE 与 AIFF 歌曲，可在「本地音乐设置 › 授权文件夹」中添加所在文件夹，添加后将显示在本地音乐中。",

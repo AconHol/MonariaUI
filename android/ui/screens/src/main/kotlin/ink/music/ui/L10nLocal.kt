@@ -24,5 +24,17 @@ internal val EN_LOCAL: Map<String, String> = mapOf(
         "Custom sources are written by third parties. Import only scripts you trust, and respect copyright and local law. All music belongs to its respective rights holders.",
     "应用不内置任何音源。自定义源由第三方编写，在隔离环境中运行，拿不到本机文件；请只导入你信任的脚本，并遵守版权与当地法律。" to
         "No sources are included. Custom sources are written by third parties and run in isolation, without access to your files. Import only scripts you trust, and respect copyright and local law.",
+    "检查更新" to "Check for updates",
+    "自动检查更新" to "Check automatically",
+    "正在检查" to "Checking",
+    "已是最新版本" to "Up to date",
+    "检查失败" to "Check failed",
+    "无法连接 GitHub" to "Cannot reach GitHub",
+    "新版本 %s" to "New: %s",
+    "发现新版本 %s" to "Version %s is available",
+    "当前版本 %s" to "Installed: %s",
+    "下载安装包" to "Download the app",
+    "查看更新内容" to "See what's new",
+    "没有可以打开链接的应用，链接已复制" to "No app can open the link. It has been copied.",
     "将替换现有的歌单、喜欢的音乐和音源列表。" to "This will replace your playlists, liked songs and sources.",
 )

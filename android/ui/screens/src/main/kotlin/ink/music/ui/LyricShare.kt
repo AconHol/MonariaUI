@@ -230,6 +230,7 @@ private fun Color.argb() = toArgb()
 private fun mixArgb(a: Color, b: Color, k: Float) = androidx.compose.ui.graphics.lerp(a, b, k).toArgb()
 
 private fun serif(ctx: Context, weight: Int): Typeface {
+    if (android.os.Build.VERSION.SDK_INT < 29) ink.music.ui.theme.BundledFonts.typeface(ctx, ink.music.ui.theme.BundledFonts.SERIF, weight)?.let { return it }
     val base = ink.music.ui.theme.BundledFonts.typeface(ctx, ink.music.ui.theme.BundledFonts.SERIF) ?: Typeface.SERIF
     return if (android.os.Build.VERSION.SDK_INT >= 28) Typeface.create(base, weight, false) else Typeface.create(base, if (weight >= 600) Typeface.BOLD else Typeface.NORMAL)
 }

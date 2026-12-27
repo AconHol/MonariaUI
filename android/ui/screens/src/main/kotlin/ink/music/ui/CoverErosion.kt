@@ -33,6 +33,7 @@ import ink.music.ui.theme.LegacyGrain
 import ink.music.ui.theme.LocalInk
 import ink.music.ui.theme.LocalMarkPictures
 import ink.music.ui.theme.LocalPictureMarked
+import ink.music.ui.theme.multiplyBlend
 import ink.music.ui.theme.pictureRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1197,7 +1198,8 @@ internal fun BorderlessPlayerCover(
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         LegacyCorona().apply { onReady = { main.post { legacyFrames.intValue++ } } }
     }
-    val sidePx = with(LocalDensity.current) { side.toPx() }
+    // (whole pixels, as the canvas below is laid out: a fraction off, and a line of paper shows between it and the grains)
+    val sidePx = with(LocalDensity.current) { side.roundToPx().toFloat() }
     if (legacySoft) LaunchedEffect(current, old, sidePx, look, ink.palette, ink.coverTint) {
         for (art in listOfNotNull(current, old)) {
             val k = softStillKey(art, sidePx, dens, look, ink)
@@ -1746,7 +1748,7 @@ private fun DrawScope.drawStillErosion(art: CoverInk, band: Float, cell: Float, 
     drawIntoCanvas { c ->
         c.saveLayer(Rect(0f, 0f, size.width, size.height), Paint())
         drawImage(art.image, art.crop.first, art.crop.second, dstSize = IntSize(w, w), colorFilter = filter, filterQuality = FilterQuality.Medium)
-        if (surface) { drawRect(bg.copy(alpha = 1f), blendMode = BlendMode.Multiply); drawRect(paperGrainBrush(), blendMode = BlendMode.Multiply) }
+        if (surface) { drawRect(bg.copy(alpha = 1f), blendMode = multiplyBlend); drawRect(paperGrainBrush(), blendMode = multiplyBlend) }
         drawImage(holes, blendMode = BlendMode.DstOut)
         c.restore()
     }
@@ -1850,7 +1852,7 @@ private fun DrawScope.drawSoftStill(still: SoftStill, surface: Boolean) {
     val r = Rect(at.x.toFloat(), at.y.toFloat(), at.x + n.toFloat(), at.y + n.toFloat())
     inLayer(r) {
         drawImage(still.bitmap, dstOffset = at, dstSize = IntSize(n, n), filterQuality = FilterQuality.None)
-        drawRect(paperGrainBrush(), r.topLeft, r.size, blendMode = BlendMode.Multiply)
+        drawRect(paperGrainBrush(), r.topLeft, r.size, blendMode = multiplyBlend)
         drawImage(still.bitmap, dstOffset = at, dstSize = IntSize(n, n), filterQuality = FilterQuality.None, blendMode = BlendMode.DstIn)
     }
 }

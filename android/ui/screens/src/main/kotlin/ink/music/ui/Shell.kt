@@ -245,6 +245,7 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
                     var lastShare by remember { mutableStateOf<LyricShareReq?>(null) }
                     nav.lyricShare?.let { lastShare = it }
                     SheetHost(nav.lyricShare != null, onClose = { nav.lyricShare = null }, scrollable = false) { lastShare?.let { LyricShareSheet(it, onClose = { nav.lyricShare = null }) } }
+                    UpdateHost(nav)
                 }
                 PanelVeil()
                 CoverFlightLayer()

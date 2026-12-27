@@ -854,6 +854,51 @@ class CoverErosionShaderTest {
     }
 
     /**
+     * The whole part and the grains round it leave no line of paper between them, whatever the cover's size. (Worked out for
+     * sizes a fraction of a pixel apart, they leave one down the right and along the bottom.)
+     */
+    @Test fun legacySoftEdgeJoinsTheWholePart() {
+        assertEquals("open lines", emptyList<String>(), openLines(0f))
+        assertTrue("the test sees a line", openLines(.45f).isNotEmpty())
+    }
+
+    /** The lines of paper left where the whole part is worked out for a cover [less] px smaller. */
+    private fun openLines(less: Float): List<String> {
+        val bg = androidx.compose.ui.graphics.Color(0xFFECEBE6); val fg = androidx.compose.ui.graphics.Color(0xFF141414)
+        val art = CoverInk("cover-join", Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(red) })
+        val open = mutableListOf<String>()
+        for ((density, sizes) in if (less > 0f) listOf(1.375f to (412..412)) else listOf(1.375f to (300..470 step 2), 2f to (500..700 step 25), 2.75f to (700..900 step 50)))
+            for (n in sizes) for (lean in listOf(0f, .25f)) {
+                val s = n.toFloat(); val look = BorderlessLook()
+                val cellPx = borderlessCell(look.grain, density, 1f)
+                val g = softGeo(s, erosionBand(s, density), cellPx, look.soft)
+                val still = softStill(art, s - less, density, look, bg, fg, null)
+                val reach = 46f * density
+                val lc = ink.music.ui.theme.LegacyCorona()
+                val band = ink.music.ui.theme.LegacyCorona.Band(s, g.core, g.spread, g.rounding, g.core - g.root, cellPx, .8f * .285f * reach / cellPx, 3f, 0f,
+                    still.plain, still.w, art.seed, null, 0, 0f, 1f, null, 0, fg.toArgb(), bg.toArgb(), reach)
+                lc.update(ink.music.ui.theme.LegacyCorona.Params(g.root, g.root, s - g.root, s - g.root, g.rounding + g.core - g.root, cellPx, reach,
+                    still.lanes.size, 1f / reach, 0f, 3f, 1f, 0f, lean * reach, 0f, 0f, still.lanes, fg.toArgb(), bg.toArgb(), false, g.core - g.root, g.spread,
+                    band, tiltFrom = g.core - g.root, swell = look.swell, fine = look.fine, squareP = look.squareP,
+                    leanPow = SOFT_LEAN_POW, upKeep = SOFT_UP_KEEP, toneC = SOFT_TONE_C))
+                val bmp = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+                val cv = android.graphics.Canvas(bmp)
+                androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(androidx.compose.ui.unit.Density(1f), androidx.compose.ui.unit.LayoutDirection.Ltr,
+                    androidx.compose.ui.graphics.Canvas(cv), androidx.compose.ui.geometry.Size(s, s)) { lc.draw(this) }
+                cv.drawBitmap(still.bitmap.asAndroidBitmap(), -still.pad, -still.pad, null)
+                val from = (g.core + g.rounding).toInt() + 2; val length = n - 2 * from
+                for (o in -2..2) {
+                    val near = (g.core.toInt() + o); val far = n - 1 - near
+                    fun holes(x: (Int) -> Int, y: (Int) -> Int) = (from until n - from).count { Color.alpha(bmp.getPixel(x(it), y(it))) == 0 }
+                    val sides = listOf(holes({ near }, { it }), holes({ far }, { it }), holes({ it }, { near }), holes({ it }, { far }))
+                    if (sides.any { it * 2 > length }) open += "$n px at $density, lean $lean, core ${g.core} $o: $sides of $length"
+                }
+            }
+        if (less > 0f) println("a whole part $less px smaller: $open")
+        return open
+    }
+
+    /**
      * Before Android 13 the corona round 封面粒子's soft edge is worked out on the CPU (LegacyCorona, under the CPU soft
      * edge): with the shader's settings, nearly every pixel round the picture is the shader's (soft edge, the corona
      * coming in over it, and the corona beyond).

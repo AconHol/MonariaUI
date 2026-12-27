@@ -49,11 +49,18 @@ object CrashLog {
 
     private fun dir(ctx: Context) = File(ctx.noBackupFilesDir, "crashes")
 
-    /** As early as possible in every process. The system's own handler still runs after this one. */
-    fun install(ctx: Context) {
+    /**
+     * From the moment the main screen is made until it has been up for a while (MainActivity). A crash in between may
+     * well happen at every start, and then nobody gets to the page with this log.
+     */
+    @Volatile var opening = false
+
+    /** As early as possible in every process. The system's own handler still runs after this one. [onFailedStart]: see [opening]. */
+    fun install(ctx: Context, onFailedStart: () -> Unit = {}) {
         val system = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { write(ctx, CrashKind.CRASH, System.currentTimeMillis(), root(error), thread.name, trace(error)) }
+            if (opening) runCatching(onFailedStart)
             system?.uncaughtException(thread, error)
         }
     }
@@ -61,7 +68,7 @@ object CrashLog {
     /** At the start, in the background: what the system noted since the last start, then the list. */
     fun start(ctx: Context) {
         Thread({
-            if (Build.VERSION.SDK_INT >= 30) runCatching { readExits(ctx) }
+            runCatching { if (Build.VERSION.SDK_INT >= 30) readExits(ctx) else readCrashBuffer(ctx) }
             load(ctx)
         }, "crash-log").start()
     }
@@ -85,7 +92,8 @@ object CrashLog {
 
     private fun files(ctx: Context) = dir(ctx).listFiles { f -> f.name.endsWith(".txt") }.orEmpty().sortedByDescending { it.name }
 
-    @Synchronized internal fun load(ctx: Context) {
+    /** Reads the list again. */
+    @Synchronized fun load(ctx: Context) {
         val files = files(ctx)
         files.drop(KEEP).forEach { it.delete() }
         stored.value = files.take(KEEP).mapNotNull { f ->
@@ -121,11 +129,40 @@ object CrashLog {
     /** Both ends of a long trace: the first exception is at the top, its cause at the bottom. */
     private fun shortened(s: String) = if (s.length <= LIMIT) s else s.take(LIMIT * 3 / 4) + "\n…\n" + s.takeLast(LIMIT / 4)
 
+    /** The time of the last thing read. Nothing from before this version was installed: the record would name the wrong one. */
+    private fun seen(ctx: Context) = maxOf(runCatching { File(dir(ctx), "seen").readText().toLong() }.getOrDefault(0L), ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime)
+    private fun saw(ctx: Context, at: Long) { dir(ctx).mkdirs(); File(dir(ctx), "seen").writeText(at.toString()) }
+
+    /**
+     * Android 8 to 10 keep no list of what ended an app. A native crash is still in the system log's crash buffer, where an
+     * app may read the lines of its own processes (no permission needed). No answer and an end by the system leave nothing.
+     */
+    private fun readCrashBuffer(ctx: Context) {
+        val log = ProcessBuilder("logcat", "-d", "-b", "crash", "-v", "epoch").redirectErrorStream(true).start()
+        val text = try { log.inputStream.bufferedReader().use { it.readText() } } finally { log.destroy() }
+        val from = seen(ctx)
+        val found = nativeCrashes(text).filter { it.at > from }
+        for (c in found.takeLast(KEEP)) write(ctx, CrashKind.NATIVE, c.at, c.cause, "crash buffer", c.text)
+        found.maxOfOrNull { it.at }?.let { saw(ctx, it) }
+    }
+
+    internal class NativeCrash(val at: Long, val cause: String, val text: String)
+    private val LINE = Regex("""\s*(\d+)\.(\d{3})\d*\s+(\d+)\s+\d+ \w DEBUG\s*: (.*)""")
+    private val REGISTERS = Regex("""\s*(\w{2,6}\s+[0-9a-f]{8,16}\s*)+""")
+
+    /** The system's reports of native crashes in [log] (`logcat -v epoch`), without the registers: they hold pieces of the app's memory. */
+    internal fun nativeCrashes(log: String): List<NativeCrash> {
+        val lines = log.lineSequence().mapNotNull { LINE.matchEntire(it)?.destructured }.toList()
+        return lines.groupBy { (_, _, reporter) -> reporter }.values.map { of ->
+            val text = of.map { it.component4().trimEnd() }.filterNot { it.isEmpty() || it.startsWith("***") || REGISTERS.matches(it) }
+            val signal = text.firstOrNull { it.startsWith("signal ") }?.substringBefore(", code")
+            NativeCrash(of.first().let { (s, ms) -> s.toLong() * 1000 + ms.toLong() }, signal ?: text.firstOrNull().orEmpty().take(80), text.joinToString("\n"))
+        }.sortedBy { it.at }
+    }
+
     @RequiresApi(30)
     private fun readExits(ctx: Context) {
-        val seen = File(dir(ctx), "seen")
-        // nothing from before this version was installed: the record would name the wrong one
-        val from = maxOf(runCatching { seen.readText().toLong() }.getOrDefault(0L), ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime)
+        val from = seen(ctx)
         val exits = ctx.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(ctx.packageName, 0, 16)
             .filter { it.timestamp > from && it.processName.orEmpty().startsWith(ctx.packageName) }   // not the web view's own processes
         for (exit in exits) {
@@ -146,7 +183,7 @@ object CrashLog {
             val cause = if (note.isEmpty() && kind == CrashKind.NATIVE && exit.status > 0) "signal ${exit.status}" else scrubbed(note.lineSequence().first().take(80))
             write(ctx, kind, exit.timestamp, cause, state, listOfNotNull(note.ifEmpty { null }, threads).joinToString("\n\n"))
         }
-        exits.maxOfOrNull { it.timestamp }?.let { dir(ctx).mkdirs(); seen.writeText(it.toString()) }
+        exits.maxOfOrNull { it.timestamp }?.let { saw(ctx, it) }
     }
 
     /** The main thread's part of a thread dump on top, the others after it. */
@@ -171,6 +208,15 @@ internal fun scrubbed(text: String): String = scrubRules.fold(text) { s, (rule, 
 
 // ---------- 崩溃日志 ----------
 
+/** The share sheet with every record in one file. Reads and writes: off the main thread. Null: it could not be written. */
+fun shareCrashLog(ctx: Context): android.content.Intent? = runCatching {
+    val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".lyricshare", CrashLog.export(ctx))
+    android.content.Intent.createChooser(
+        android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
+        tx("导出崩溃日志")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+}.getOrNull()
+
 private fun CrashKind.label() = when (this) {
     CrashKind.CRASH -> tx("崩溃")
     CrashKind.ANR -> tx("无响应")
@@ -192,14 +238,9 @@ internal fun CrashLogPage(nav: Nav) {
             PageHeader(nav, tx("崩溃日志"))
             SettingRow(tx("导出"), enabled = list.isNotEmpty()) {
                 scope.launch {
-                    val uri = withContext(Dispatchers.IO) {
-                        runCatching { androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".lyricshare", CrashLog.export(ctx)) }.getOrNull()
-                    }
-                    if (uri == null) android.widget.Toast.makeText(ctx, tx("导出失败"), android.widget.Toast.LENGTH_SHORT).show()
-                    else ctx.startActivity(android.content.Intent.createChooser(
-                        android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                        tx("导出崩溃日志")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    val share = withContext(Dispatchers.IO) { shareCrashLog(ctx) }
+                    if (share == null) android.widget.Toast.makeText(ctx, tx("导出失败"), android.widget.Toast.LENGTH_SHORT).show()
+                    else ctx.startActivity(share)
                 }
             }
             SettingRow(tx("清空"), enabled = list.isNotEmpty()) { scope.launch(Dispatchers.IO) { CrashLog.clear(ctx) } }

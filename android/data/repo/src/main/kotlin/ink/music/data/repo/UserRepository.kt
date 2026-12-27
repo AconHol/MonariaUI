@@ -40,4 +40,6 @@ internal class LiveUserRepository @Inject constructor(
     override suspend fun myPlaylists() = local.all()
     override suspend fun subscribedPlaylists(): Outcome<List<PlaylistSummary>> = Outcome.Success(emptyList())
     override fun recentTracks(): Flow<List<Track>> = listening.observe(LOCAL_ACCOUNT_ID).distinctUntilChanged()
+    override suspend fun removeRecent(trackId: Long) = listening.remove(LOCAL_ACCOUNT_ID, trackId)
+    override suspend fun clearRecent() = listening.remove(LOCAL_ACCOUNT_ID, null)
 }

@@ -237,7 +237,7 @@ fun SettingsPage(nav: Nav) {
                 SettingRow(title, sub, value = value) { nav.go(Route.SettingsSection(id)) }
             }
             Group(tx("关于"))
-            SettingRow("Monaria", "Less color. Pure aria.", value = appVersion()) { nav.go(Route.About) }
+            SettingRow("Monaria", "Less color. Pure aria.", value = versionLine()) { nav.go(Route.About) }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -637,6 +637,7 @@ fun AboutPage(nav: Nav) {
             }
         }
         item { SettingRow(tx("更新日志"), CHANGELOG.first().let { "${it.version} · ${it.date}" }) { nav.go(Route.Changelog) } }
+        item { UpdateRows() }
         item {
             Group(tx("显示模式"))
             Txt(tx("Monaria 提供电子纸、灰阶液晶与段码点阵三种显示模式。三者共用同一套界面结构，并分别模拟对应屏幕的灰阶、像素与刷新特性。"), 13.sp, maxLines = 8, modifier = Modifier.padding(vertical = 8.dp))

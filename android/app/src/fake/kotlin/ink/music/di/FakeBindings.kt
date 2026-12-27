@@ -39,4 +39,5 @@ object FakeBindings {
         }
     }
     @Provides fun comments(b: FakeBackend): CommentRepository = b.comments
+    @Provides @Singleton fun updates(): AppUpdates = ink.music.core.testing.FakeUpdates()
 }

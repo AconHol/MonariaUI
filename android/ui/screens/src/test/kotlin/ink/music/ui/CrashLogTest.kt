@@ -20,7 +20,7 @@ import java.io.File
 class CrashLogTest {
     private val app = RuntimeEnvironment.getApplication()
     private val before = Thread.getDefaultUncaughtExceptionHandler()
-    @After fun restore() { Thread.setDefaultUncaughtExceptionHandler(before); CrashLog.clear(app) }
+    @After fun restore() { Thread.setDefaultUncaughtExceptionHandler(before); CrashLog.opening = false; CrashLog.clear(app) }
 
     @Test fun aCrashIsWrittenAndTheSystemStillHearsOfIt() {
         val heard = mutableListOf<Throwable>()
@@ -42,6 +42,43 @@ class CrashLogTest {
         assertTrue(exported.startsWith("CRASH IllegalStateException\nMonaria "))
         CrashLog.clear(app)
         assertTrue(CrashLog.records.value.isEmpty())
+    }
+
+    @Test fun aCrashWhileOpeningShowsTheReportAtOnce() {
+        val order = mutableListOf<String>()
+        Thread.setDefaultUncaughtExceptionHandler { _, _ -> order += "system" }
+        CrashLog.install(app) { order += "report with ${File(app.noBackupFilesDir, "crashes").list()!!.size}"; error("cannot be shown") }
+        fun crash() = Thread.getDefaultUncaughtExceptionHandler()!!.uncaughtException(Thread.currentThread(), NoClassDefFoundError("android/graphics/RuntimeShader"))
+        crash()                    // later on the log's own page can be reached
+        assertEquals(listOf("system"), order)
+        CrashLog.opening = true
+        crash()                    // written first, and the system hears of it whatever happens to the report
+        assertEquals("system", order.last()); assertTrue(order.toString(), order[1].startsWith("report with ")); assertEquals(3, order.size)
+    }
+
+    /** As Android 10 writes it (`logcat -b crash -v epoch`), names and addresses made up. */
+    @Test fun nativeCrashesAreReadFromTheSystemLog() {
+        val log = """
+            --------- beginning of crash
+              1798300000.101  3411  3411 E AndroidRuntime: FATAL EXCEPTION: main
+              1798300100.508  4056  4056 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+              1798300100.508  4056  4056 F DEBUG   : Build fingerprint: 'a/b/c:10/X/1:user/release-keys'
+              1798300100.509  4056  4056 F DEBUG   : pid: 3573, tid: 3590, name: ink-gl  >>> ink.music <<<
+              1798300100.509  4056  4056 F DEBUG   : signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x18
+              1798300100.510  4056  4056 F DEBUG   :     rax 0000000000000000  rbx 00007f00aa00bb00  rcx 0000000000000001  rdx 0000000000000000
+              1798300100.511  4056  4056 F DEBUG   :     x0  0000007f00aa0011  x1  0000000000000001
+              1798300100.512  4056  4056 F DEBUG   : backtrace:
+              1798300100.512  4056  4056 F DEBUG   :       #00 pc 0000000000001234  /data/app/ink.music-1/lib/arm64/libmonaria_codec.so (decode+52)
+              1798300200.001  4100  4100 F DEBUG   : pid: 3700, tid: 3700, name: ink.music  >>> ink.music <<<
+              1798300200.001  4100  4100 F DEBUG   : signal 6 (SIGABRT), code -6 (SI_TKILL), fault addr --------
+              1798300200.002  4100  4100 F DEBUG   : Abort message: 'glError'
+        """.trimIndent()
+        val (first, second) = CrashLog.nativeCrashes(log)
+        assertEquals(1798300100508L to "signal 11 (SIGSEGV)", first.at to first.cause)
+        assertTrue(first.text, "name: ink-gl" in first.text && "libmonaria_codec.so (decode+52)" in first.text && "***" !in first.text)
+        assertFalse(first.text, "00007f00aa00bb00" in first.text || "0000007f00aa0011" in first.text)
+        assertEquals("signal 6 (SIGABRT)", second.cause); assertTrue("Abort message: 'glError'" in second.text)
+        assertTrue(CrashLog.nativeCrashes("logcat: unknown buffer").isEmpty())
     }
 
     @Test fun onlyTheLastTenAreKept() {

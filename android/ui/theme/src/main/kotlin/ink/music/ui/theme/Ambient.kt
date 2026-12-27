@@ -265,7 +265,7 @@ private class Pulse {
 fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, holes: Boolean = true, gain: Float = 1f) {
     val ink = LocalInk.current
     // a shader (Android 13+): without one there is nothing to draw, so nothing is held either (not even the audio tap)
-    val shader = remember { if (runtimeShaders) runCatching { android.graphics.RuntimeShader(WASH) }.getOrNull() else null } ?: return
+    val shader = (if (runtimeShaders) remember { runCatching { android.graphics.RuntimeShader(WASH) }.getOrNull() } else null) ?: return
     val host = LocalWashHost.current.takeIf { holes && LocalMarkPictures.current }
     val pass = remember(host != null) { if (host != null) runCatching { android.graphics.RuntimeShader(WASH_FX) }.getOrNull() else null }
     val handed = host != null && pass != null
@@ -353,10 +353,10 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
         }
         // only the bands along the edges are drawn (the shader never reaches further in than 1.6 depths)
         fun drawBands() {
-            drawRect(brush, Offset.Zero, androidx.compose.ui.geometry.Size(w, b), blendMode = BlendMode.Multiply)
-            drawRect(brush, Offset(0f, h - b), androidx.compose.ui.geometry.Size(w, b), blendMode = BlendMode.Multiply)
-            drawRect(brush, Offset(0f, b), androidx.compose.ui.geometry.Size(b, h - 2 * b), blendMode = BlendMode.Multiply)
-            drawRect(brush, Offset(w - b, b), androidx.compose.ui.geometry.Size(b, h - 2 * b), blendMode = BlendMode.Multiply)
+            drawRect(brush, Offset.Zero, androidx.compose.ui.geometry.Size(w, b), blendMode = multiplyBlend)
+            drawRect(brush, Offset(0f, h - b), androidx.compose.ui.geometry.Size(w, b), blendMode = multiplyBlend)
+            drawRect(brush, Offset(0f, b), androidx.compose.ui.geometry.Size(b, h - 2 * b), blendMode = multiplyBlend)
+            drawRect(brush, Offset(w - b, b), androidx.compose.ui.geometry.Size(b, h - 2 * b), blendMode = multiplyBlend)
         }
         if (holeCache.hasHoles) clipPath(holePath, ClipOp.Difference) { drawBands() }
         else drawBands()
@@ -538,10 +538,10 @@ fun CoverDust(frame: Rect, playing: Boolean, level: Float = 1f, modifier: Modifi
     val dens = androidx.compose.ui.platform.LocalDensity.current.density
     // the sensors only while the grains move (playing), at the rate inertia needs
     DeviceMotion.Track(playing && !ink.eink, fast = true)
-    val shader = remember { if (runtimeShaders) runCatching { android.graphics.RuntimeShader(CORONA) }.getOrNull() else null }
+    val shader = if (runtimeShaders) remember { runCatching { android.graphics.RuntimeShader(CORONA) }.getOrNull() } else null
     val brush = remember(shader) { shader?.let { ShaderBrush(it) } }
     // the marker pass (see the shader's pass): a second instance, its uniforms set alike
-    val markShader = remember { if (runtimeShaders) runCatching { android.graphics.RuntimeShader(CORONA) }.getOrNull() else null }
+    val markShader = if (runtimeShaders) remember { runCatching { android.graphics.RuntimeShader(CORONA) }.getOrNull() } else null
     val legacy = remember { if (shader == null) LegacyCorona() else null }
     val laneColours = remember { LaneColours() }
     val markBrush = remember(markShader) { markShader?.let { ShaderBrush(it) } }
@@ -1860,9 +1860,8 @@ class BufferSweep internal constructor() {
         internal set
     /** How strongly the band covers the point a share [f] along the bar, 0..1 (cells: C's blocks, D's segments). */
     fun at(f: Float): Float { if (level <= 0f) return 0f; val d = (f - x) / SWEEP_W; return level * exp(-d * d) }
-    internal val shader: android.graphics.RuntimeShader? by lazy {
-        if (runtimeShaders) runCatching { android.graphics.RuntimeShader(SWEEP) }.getOrNull() else null
-    }
+    private val made by lazy { runCatching { android.graphics.RuntimeShader(SWEEP) }.getOrNull() }
+    internal val shader: android.graphics.RuntimeShader? get() = if (runtimeShaders) made else null
     internal val brush: ShaderBrush? by lazy { shader?.let { ShaderBrush(it) } }
 }
 

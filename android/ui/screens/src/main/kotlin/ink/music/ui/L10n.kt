@@ -50,7 +50,7 @@ val EN: Map<String, String> = mapOf(
     "历史播放列表" to "Playback history", "暂无历史播放列表" to "No earlier lists yet", "听到 %s" to "at %s",
     // navigation and pages
     "发现" to "Discover", "搜索" to "Search", "我的" to "Library", "设置" to "Settings", "播放" to "Play",
-    "歌词" to "Lyrics", "首页" to "Home", "歌单" to "Playlist", "专辑" to "Album", "歌手" to "Artist", "最近播放" to "Recently played",
+    "歌词" to "Lyrics", "首页" to "Home", "歌单" to "Playlist", "专辑" to "Album", "歌手" to "Artist", "最近播放" to "Recently played", "从最近播放移除" to "Remove from recently played", "还没有播放记录" to "Nothing played yet", "确认清空" to "Confirm clear",
     "本地与下载" to "Downloads", "返回" to "Back",
     // greeting
     "夜深了" to "Late night", "早上好" to "Good morning", "中午好" to "Good noon", "下午好" to "Good afternoon", "晚上好" to "Good evening",
@@ -385,6 +385,8 @@ val EN: Map<String, String> = mapOf(
     "确认移除音源" to "Confirm source removal",
     "清空" to "Clear",
     "崩溃日志" to "Crash log",
+    "启动失败" to "Could not start",
+    "重新打开" to "Open again",
     "导出" to "Export",
     "导出失败" to "Could not export",
     "导出崩溃日志" to "Export the crash log",

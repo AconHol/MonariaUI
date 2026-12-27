@@ -29,6 +29,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- the crash report when the app cannot open (its own process: the app's has just ended) -->
+        <activity android:name=".StartFailureActivity" android:exported="false" android:process=":report" android:excludeFromRecents="true"
+            android:launchMode="singleTask" android:taskAffinity="" android:theme="@style/Theme.Ink"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation" />
         <receiver android:name=".MiniWidget" android:exported="false" android:label="@string/widget_mini_label">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_mini" />
