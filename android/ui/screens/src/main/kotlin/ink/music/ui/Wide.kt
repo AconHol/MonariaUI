@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.tween
@@ -58,6 +59,7 @@ import ink.music.core.model.QueueContext
 import ink.music.core.model.RepeatMode
 import ink.music.ui.theme.*
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** C window body: side and bottom borders with a hard drop shadow. */
 fun Modifier.cWindow(ink: InkStyle) = this.drawBehind {
@@ -76,7 +78,7 @@ fun WideShellAC(nav: Nav) {
     DisposableEffect(nav) { nav.playerWithLyrics = true; onDispose { nav.playerWithLyrics = false } }
     // main layout <-> player: the whole screen changes with the screen's own physics, as in portrait (it used to cut)
     PageHost(nav.top.inPlayer, nav.dir, Modifier.fillMaxSize()) { inPlayer -> Box(Modifier.fillMaxSize().background(ink.palette.bg)) {
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)).tvEdges()) {
         if (inPlayer) {
             if (ink.isA) {
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
@@ -84,23 +86,23 @@ fun WideShellAC(nav: Nav) {
                     Column(Modifier.fillMaxSize()) {
                         StatusA(appWide = false, playbackSource = landscape)
                         PageHost(nav.top.takeIf { it.inPlayer } ?: Route.Player, nav.dir, Modifier.weight(1f)) { r ->
-                            Box(Modifier.fillMaxSize().background(ink.palette.bg)) {
+                            Keys(nav.top == r) { Box(Modifier.fillMaxSize().background(ink.palette.bg)) {
                                 WidePlayerA(nav, r == Route.Lyrics, landscape = landscape)
-                            }
+                            } }
                         }
                     }
                 }
             } else {
                 PageHost(Route.Player, nav.dir, Modifier.weight(1f)) {
-                    Box(Modifier.fillMaxSize().background(ink.palette.bg)) { TuiPlayer(nav, nav.top == Route.Lyrics) }
+                    Keys(nav.top.inPlayer) { Box(Modifier.fillMaxSize().background(ink.palette.bg)) { TuiPlayer(nav, nav.top == Route.Lyrics) } }
                 }
             }
             return@Column
         }
         if (ink.isC) StatusC() else StatusA()
         Row(Modifier.weight(1f)) {
-            NavRail(nav, if (win == WindowKind.Tablet) 76.dp else 64.dp)
-            Column(Modifier.weight(1f)) {
+            NavRail(nav, railWidth(win))
+            Column(Modifier.weight(1f).pane()) {
                 if (ink.isC) TitleBarC(nav)
                 // while the player covers the screen this page stays on the last page under it
                 val under = remember { mutableStateOf(nav.top) }
@@ -109,7 +111,7 @@ fun WideShellAC(nav: Nav) {
                     if (ink.isC) Box(Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, bottom = 12.dp).cWindow(ink)) { Page(nav, r) } else Box(Modifier.fillMaxSize().background(ink.palette.bg)) { Page(nav, r) }
                 }
             }
-            NowPlayingPanel(nav, if (win == WindowKind.Tablet) 320.dp else 250.dp)
+            NowPlayingPanel(nav, rememberPanelWidth())
         }
     }
     } }
@@ -118,17 +120,19 @@ fun WideShellAC(nav: Nav) {
 @Composable
 private fun NavRail(nav: Nav, width: Dp) {
     val ink = LocalInk.current; val p = ink.palette
-    Column(Modifier.width(width).fillMaxHeight().drawBehind { if (!ink.isC) drawRect(p.ln, Offset(size.width - 1f, 0f), Size(1f, size.height)) }.padding(top = 14.dp),
+    val here = remember { FocusRequester() }
+    Column(Modifier.width(width).fillMaxHeight().pane(here).drawBehind { if (!ink.isC) drawRect(p.ln, Offset(size.width - 1f, 0f), Size(1f, size.height)) }.padding(top = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(Triple(Route.Home, Ic.home, tx("发现")), Triple(Route.Search, Ic.search, tx("搜索")), Triple(Route.Library, Ic.user, tx("我的"))).forEach { (r, icon, label) ->
             val on = nav.root == r
+            val key = if (on) Modifier.focusRequester(here) else Modifier
             when {
                 ink.isC -> {
                     val fg = if (on) p.bg else p.fg
-                    Column(Modifier.padding(horizontal = 8.dp).fillMaxWidth().border(1.5.dp, p.fg).background(if (on) p.fg else Color.Transparent).tap { nav.tab(r) }.padding(vertical = 6.dp),
+                    Column(Modifier.padding(horizontal = 8.dp).fillMaxWidth().border(1.5.dp, p.fg).background(if (on) p.fg else Color.Transparent).then(key).tap { nav.tab(r) }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) { Icon(icon, color = fg); Txt(label, 10.sp, color = fg) }
                 }
-                ink.isA -> Column(Modifier.tap { nav.tab(r) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                ink.isA -> Column(key.tap { nav.tab(r) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Txt(label, 13.sp, family = InkFonts.serif, weight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) p.fg else p.mu)
                     Spacer(Modifier.height(5.dp)); Box(Modifier.width(22.dp).height(2.dp).background(if (on) p.fg else Color.Transparent))
                 }
@@ -137,16 +141,21 @@ private fun NavRail(nav: Nav, width: Dp) {
     }
 }
 
+/** The panel's two lyric lines: the one being sung ([i]) and the next. */
+private data class PanelLines(val i: Int, val now: ink.music.core.model.LyricLine?, val next: String?)
+
 /** Always-visible now playing: cover, progress, controls and the current two lyric lines. */
 @Composable
-private fun NowPlayingPanel(nav: Nav, width: Dp) {
+private fun NowPlayingPanel(nav: Nav, panel: PanelWidth) {
     val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val win = LocalWindow.current
     val st by b.playback.state.collectAsStateWithLifecycle()
     val t = st.current ?: return
     val ly = rememberLyrics(t)
     val posS = rememberPosition(st)
     val idx by remember(ly) { derivedStateOf { ly?.indexAt(posS.value) ?: 0 } }
-    Column(Modifier.width(width).fillMaxHeight().drawBehind { if (!ink.isC) drawRect(p.ln, Offset.Zero, Size(1f, size.height)) }
+    BoxWithConstraints(Modifier.width(panel.live).fillMaxHeight().pane()) {
+    val high = maxHeight
+    Column(Modifier.fillMaxSize().drawBehind { if (!ink.isC) drawRect(p.ln, Offset.Zero, Size(1f, size.height)) }
         .padding(horizontal = if (win == WindowKind.Tablet) 22.dp else 16.dp, vertical = if (win == WindowKind.Tablet) 14.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(if (win == WindowKind.Tablet) 10.dp else 6.dp)) {
         // tablet: a cover that sits in the panel rather than filling it edge to edge (it dominated the screen); C's frame
@@ -158,18 +167,20 @@ private fun NowPlayingPanel(nav: Nav, width: Dp) {
         // as much room above and below as the grains reach (with 10 dp they were cut off in a straight line); above, the
         // panel's own margin counts too
         val padTop = if (win == WindowKind.Tablet) 14.dp else 8.dp
-        val halo = coverHalo(if (win == WindowKind.Tablet) 200.dp else 96.dp)
-        BoxWithConstraints(Modifier.fillMaxWidth().then(if (dust) Modifier.drawWithContent {
+        // as large as the panel's width gives; while that changes it is only scaled, and laid out anew once it is set
+        val cs = panelCover(win, panel.rest, high)
+        val grown = { panelCover(win, panel.live, high) / cs }
+        val halo = coverHalo(cs)
+        Box(Modifier.fillMaxWidth().then(if (dust) Modifier.drawWithContent {
             val m = (if (win == WindowKind.Tablet) 22.dp else 16.dp).toPx()
             clipRect(-m, -padTop.toPx(), size.width + m, size.height) { this@drawWithContent.drawContent() }
         }.padding(top = maxOf(10.dp, halo - padTop), bottom = maxOf(10.dp, halo)) else Modifier)) {
-          val cs = if (win == WindowKind.Tablet) minOf(maxWidth - 4.dp, 200.dp) else 96.dp
           // exactly the cover's height: the grains centre on this box (the column's whole height put them far below)
-          BoxWithConstraints(Modifier.fillMaxWidth().height(cs), contentAlignment = if (win == WindowKind.Tablet) Alignment.Center else Alignment.CenterStart) {
+          BoxWithConstraints(Modifier.fillMaxWidth().scaledHeight(cs, start = win != WindowKind.Tablet, grown), contentAlignment = if (win == WindowKind.Tablet) Alignment.Center else Alignment.CenterStart) {
             if (dust) PlayerCoverDust(t.album.coverUrl, cs, st.isPlaying, start = win != WindowKind.Tablet, framed = false)
             if (ink.isA) PlayerCoverA(t, cs, borderless, Modifier.tap { nav.go(Route.Player) }, framed = false, playing = st.isPlaying, fallSpace = 10.dp)
             else Box(Modifier.tap { nav.go(Route.Player) }.then(if (ink.isC) Modifier.border(2.dp, p.fg) else Modifier)) {
-                Refresh(rememberArtTrack(t, cs), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, cs, playing = true) }
+                Refresh(rememberArtTrack(t, cs), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, cs, saveable = true, playing = true) }
             }
           }
         }
@@ -181,17 +192,19 @@ private fun NowPlayingPanel(nav: Nav, width: Dp) {
         ProgressBar(st)
         // five keys as on the player, ends lined up with the progress bar and play in the middle (four keys centred
         // as a group left play off-centre, with the mode key hanging on one side)
+        // (a narrow panel: the touch areas give way, the symbols keep their size)
+        val key = ((panel.live - (if (win == WindowKind.Tablet) 44.dp else 32.dp) - 48.dp) / 4).coerceAtMost(38.dp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             // the play mode, as on the phone player (tap cycles, long press lists every mode)
-            Box(Modifier.size(38.dp).tapHold({ cyclePlayMode(b, st) }, { nav.sheetMode = true }), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(key, 38.dp).tapHold({ cyclePlayMode(b, st) }, { nav.sheetMode = true }), contentAlignment = Alignment.Center) {
                 Refresh(playModeIcon(st)) { Icon(it, size = 20.dp, color = if (st.heartOn()) p.fg else p.mu) }
             }
-            Box(Modifier.size(38.dp).tap { b.playback.previous() }, contentAlignment = Alignment.Center) { Icon(Ic.prev, style = IcStyle.LineFill, size = 22.dp) }
+            Box(Modifier.size(key, 38.dp).tap { b.playback.previous() }, contentAlignment = Alignment.Center) { Icon(Ic.prev, style = IcStyle.LineFill, size = 22.dp) }
             Box(Modifier.size(48.dp).background(p.fg).tap { b.playback.toggle() }, contentAlignment = Alignment.Center) {
                 Refresh(st.isPlaying) { Icon(if (it) Ic.pause else Ic.play, color = p.bg, style = IcStyle.Fill, size = 22.dp) }
             }
-            Box(Modifier.size(38.dp).tap { b.playback.next() }, contentAlignment = Alignment.Center) { Icon(Ic.next, style = IcStyle.LineFill, size = 22.dp) }
-            Box(Modifier.size(38.dp).tap { nav.sheetQueue = true }, contentAlignment = Alignment.Center) { Icon(Ic.queue, size = 20.dp, color = p.mu) }
+            Box(Modifier.size(key, 38.dp).tap { b.playback.next() }, contentAlignment = Alignment.Center) { Icon(Ic.next, style = IcStyle.LineFill, size = 22.dp) }
+            Box(Modifier.size(key, 38.dp).tap { nav.sheetQueue = true }, contentAlignment = Alignment.Center) { Icon(Ic.queue, size = 20.dp, color = p.mu) }
         }
         // a tall panel (a tablet held upright) was mostly empty between the keys and the lyric lines: what plays next
         // fills it, as many songs as fit (one is enough: with two at least, a shorter panel showed none); tap one to
@@ -217,22 +230,37 @@ private fun NowPlayingPanel(nav: Nav, width: Dp) {
             }
         } else Spacer(Modifier.weight(1f))
         Column(Modifier.fillMaxWidth().tap { nav.go(Route.Lyrics) }, horizontalAlignment = Alignment.CenterHorizontally) {
-            val introStep by remember(ly) { derivedStateOf { ly?.introStep(posS.value) } }
+            val introStep by remember(ly) { derivedStateOf { ly?.countInStep(posS.value) } }
             // the count-in and the lines after it change the screen's way (the dots light in place). Both fill the
             // width, and the dots take the last lines' height: one in the other's place (a narrow, short dot row
             // and a wide two-line block, each where its own size put it, pushed the other aside as they changed)
             var linesH by remember { mutableIntStateOf(0) }
             val dens = androidx.compose.ui.platform.LocalDensity.current
-            Refresh<Any>(introStep?.let { CountIn(it) } ?: idx, Modifier.fillMaxWidth(), contentKey = ::countInKey) { v ->
+            Refresh<Any>(introStep?.let { CountIn(it) } ?: PanelLines(idx, ly?.lines?.getOrNull(idx), ly?.lines?.getOrNull(idx + 1)?.text), Modifier.fillMaxWidth(),
+                contentKey = { if (it is PanelLines) (if (it.now?.followed == true) it.i to it.now.changeKey() else it.i) else countInKey(it) }) { v ->
                 if (v is CountIn) Box(Modifier.fillMaxWidth().then(if (linesH > 0) Modifier.height(with(dens) { linesH.toDp() }) else Modifier.padding(vertical = 6.dp)),
                     contentAlignment = Alignment.Center) { IntroDots(v.step) }
-                else { val i = v as Int
+                else { v as PanelLines
                     Column(Modifier.fillMaxWidth().onSizeChanged { linesH = it.height }, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Txt(ly?.lines?.getOrNull(i)?.text ?: "", 14.sp, weight = FontWeight.Medium, family = ink.headFont, maxLines = 2, align = androidx.compose.ui.text.style.TextAlign.Center)
-                        Txt(ly?.lines?.getOrNull(i + 1)?.text ?: "", 12.sp, color = p.mu, family = ink.headFont, modifier = Modifier.padding(top = 4.dp).lyricScroll(), maxLines = 1)
+                        SungLine(v.now, posS, 14.sp)
+                        Txt(v.next ?: "", 12.sp, color = p.mu, family = ink.headFont, modifier = Modifier.padding(top = 4.dp).lyricScroll(), maxLines = 1)
                     }
                 }
             }
+        }
+    }
+    PanelEdge(panel, grow = -1, line = !ink.isC)
+    }
+}
+
+/** [side] high, drawn [k] times as large as it is laid out, about its middle (or its start edge), and taking that much height. */
+private fun Modifier.scaledHeight(side: Dp, start: Boolean, k: () -> Float) = this.layout { m, c ->
+    val h = side.roundToPx(); val r = k(); val w = maxOf(c.maxWidth, h)
+    val child = m.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+    val hh = (h * r).roundToInt()
+    layout(c.maxWidth, hh) {
+        if (r == 1f) child.place(0, 0) else child.placeWithLayer(if (start) 0 else (c.maxWidth - w) / 2, (hh - h) / 2) {
+            scaleX = r; scaleY = r; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (start) 0f else .5f, .5f)
         }
     }
 }
@@ -407,7 +435,7 @@ private fun LandscapePlayerHeart(trackId: Long, box: Dp = 44.dp, icon: Dp = 22.d
 @Composable
 private fun LandscapePlayerBack(nav: Nav, modifier: Modifier = Modifier) {
     val back = tx("返回")
-    Box(modifier.size(38.dp).semantics { contentDescription = back }.tap { nav.back() },
+    Box(modifier.size(38.dp).semantics { contentDescription = back }.fingerOnly().tap { nav.back() },
         contentAlignment = Alignment.Center) { Icon(Ic.chevD) }
 }
 
@@ -466,9 +494,9 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
         }
         if (!portrait) {
             Spacer(Modifier.height(8.dp))
-            val rows = listOf(tx("音质") to "${qualityName(st.quality ?: bestQuality(t))} >", tx("来源") to (st.context?.title ?: tx("播放队列")),
+            val rows = listOf(tx("音质") to qualityName(st.quality ?: bestQuality(t)) + if (st.canChooseQuality) " >" else "", tx("来源") to (st.context?.title ?: tx("播放队列")),
                 tx("循环") to playModeName(st))
-            rows.forEachIndexed { i, (k, v) -> Row(if (i == 0) Modifier.tap { nav.sheetQuality = true } else Modifier) { Txt(k, 12.sp, color = p.mu, modifier = Modifier.width(if (Lang.en) 60.dp else 36.dp)); Txt(v, 12.sp) } }
+            rows.forEachIndexed { i, (k, v) -> Row(if (i == 0 && st.canChooseQuality) Modifier.tap { nav.sheetQuality = true } else Modifier) { Txt(k, 12.sp, color = p.mu, modifier = Modifier.width(if (Lang.en) 60.dp else 36.dp)); Txt(v, 12.sp) } }
             if (ownTrack(t)) Row(Modifier.tap { like() }) { Txt(tx("喜欢"), 12.sp, color = p.mu, modifier = Modifier.width(if (Lang.en) 60.dp else 36.dp)); Txt(if (lk) tx("[x] 已喜欢") else tx("[ ] 加到喜欢"), 13.sp) }
             if (!tab) Spacer(Modifier.weight(1f))
             val spec = rememberSpectrum(st.isPlaying && !ink.eink)
@@ -480,7 +508,7 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
     @Composable fun fullLyrics() {
         val size = when { tab && lyricsFocus -> 22.sp; tab -> 18.sp; lyricsFocus -> 17.sp; else -> 14.sp }
         LyricColumn(ly, idx, anchor = .45f, centered = true, durationMs = 320, modifier = Modifier.fillMaxSize(), pos = posS) { i, line, d ->
-            Row(Modifier.tap { b.playback.seekTo(line.startMs) }.padding(vertical = (size.value * .45f).dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.fingerOnly().tap { b.playback.seekTo(line.startMs) }.padding(vertical = (size.value * .45f).dp), verticalAlignment = Alignment.Top) {
                 // the current line comes and goes with the LCD's lag (it used to switch at once)
                 Refresh(d == 0, Modifier.weight(1f)) { cur -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Txt(if (cur) ">" else (i + 1).toString().padStart(2, '0'), 15.sp, family = term, color = if (cur) p.fg else p.mu, modifier = Modifier.width(28.dp))
@@ -512,16 +540,16 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
                 ArtistAlbumLine(t, 12.sp, p.mu)
             }
         }
-        val rows = listOf(tx("音质") to "${qualityName(st.quality ?: bestQuality(t))} >", tx("来源") to (st.context?.title ?: tx("播放队列")),
+        val rows = listOf(tx("音质") to qualityName(st.quality ?: bestQuality(t)) + if (st.canChooseQuality) " >" else "", tx("来源") to (st.context?.title ?: tx("播放队列")),
             tx("循环") to playModeName(st))
-        rows.forEachIndexed { i, (k, v) -> Row(if (i == 0) Modifier.tap { nav.sheetQuality = true } else Modifier) { Txt(k, 12.sp, color = p.mu, modifier = Modifier.width(if (Lang.en) 60.dp else 40.dp)); Txt(v, 12.sp) } }
+        rows.forEachIndexed { i, (k, v) -> Row(if (i == 0 && st.canChooseQuality) Modifier.tap { nav.sheetQuality = true } else Modifier) { Txt(k, 12.sp, color = p.mu, modifier = Modifier.width(if (Lang.en) 60.dp else 40.dp)); Txt(v, 12.sp) } }
         if (ownTrack(t)) Row(Modifier.tap { like() }) { Txt(tx("喜欢"), 12.sp, color = p.mu, modifier = Modifier.width(if (Lang.en) 60.dp else 40.dp)); Txt(if (lk) tx("[x] 已喜欢") else tx("[ ] 加到喜欢"), 13.sp) }
         val spec = rememberSpectrum(st.isPlaying && !ink.eink)
         Canvas(Modifier.padding(top = 6.dp).fillMaxWidth().height(28.dp).graphicsLayer()) { drawSpectrum(spec.value, p.fg) }
     }
     @Composable fun previewLines() = Column(Modifier.fillMaxWidth().tap { nav.go(Route.Lyrics) }) {
         val lines = ly?.lines.orEmpty()
-        if (ly != null && ly.inIntro(posS.value)) { Txt(introText(ly.introProgress(posS.value)), 14.sp, modifier = Modifier.padding(vertical = 8.dp)); return@Column }
+        ly?.countInStep(posS.value)?.let { Txt(countInText(it), 14.sp, modifier = Modifier.padding(vertical = 8.dp)); return@Column }
         lines.getOrNull(idx - 1)?.let { Txt(it.text, 12.sp, color = p.mu2, modifier = Modifier.lyricScroll()) } ?: Spacer(Modifier.height(16.dp))
         lines.getOrNull(idx)?.let { line ->
             val n = (rememberLineProgress(posS, line, line.text.length) * line.text.length).toInt()
@@ -566,11 +594,15 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
         }
     }
 
-    Column(Modifier.fillMaxSize().focusRequester(focus).focusable().onKeyEvent { e ->
+    // on a television the arrows move the choice among the keys below, as everywhere; the song's own are on the remote
+    val tv = LocalTv.current
+    Column(Modifier.fillMaxSize().focusRequester(focus).focusable(!tv).onKeyEvent { e ->
         if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
         when (e.key) {
-            Key.Spacebar -> b.playback.toggle(); Key.DirectionLeft -> b.playback.previous(); Key.DirectionRight -> b.playback.next()
-            Key.M -> cycle(); Key.L -> like(); Key.Escape -> nav.back(); Key.Q -> nav.sheetQuality = true
+            Key.Spacebar -> b.playback.toggle()
+            Key.DirectionLeft -> if (tv) return@onKeyEvent false else b.playback.previous()
+            Key.DirectionRight -> if (tv) return@onKeyEvent false else b.playback.next()
+            Key.M -> cycle(); Key.L -> like(); Key.Escape -> nav.back(); Key.Q -> if (st.canChooseQuality) nav.sheetQuality = true
             Key.One -> if (lyricsFocus) nav.toPlayer(); Key.Two -> if (!lyricsFocus) nav.go(Route.Lyrics)
             else -> return@onKeyEvent false
         }
@@ -641,7 +673,7 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
             val frac = rememberFraction(posS, st.durationMs, n)
             val drag = remember { mutableStateOf<Float?>(null) }
             val sweep = rememberBufferSweep(st.isBuffering && st.isPlaying)
-            Canvas(Modifier.weight(1f).height(26.dp).live().seekable(drag, st.durationMs) { b.playback.seekTo(it) }.padding(vertical = 6.5.dp).border(1.5.dp, p.fg).padding(2.dp).graphicsLayer()) {
+            Canvas(Modifier.weight(1f).height(26.dp).live().seekable(drag, st.durationMs) { b.playback.seekTo(it) }.seekKeys(b.playback, st) { posS.value }.padding(vertical = 6.5.dp).border(1.5.dp, p.fg).padding(2.dp).graphicsLayer()) {
                 val g = 2.dp.toPx(); val w = (size.width - g * (n - 1)) / n; val on = ((drag.value ?: frac.value) * n).toInt()
                 val bufOn = (st.bufferedMs.toFloat() / st.durationMs.coerceAtLeast(1) * n).toInt()
                 for (i in 0 until n) drawRect(p.fg.copy(alpha = maxOf(if (i < on) 1f else if (i < bufOn) .35f else .1f, lcdStep(sweep.at((i + .5f) / n)))), Offset(i * (w + g), 0f), Size(w, size.height))
@@ -670,14 +702,14 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TuiButton("S", if (st.sleepMode) tx("睡眠中") else if (st.sleepTimerEndsAtElapsedMs != null) tx("定时中") else tx("定时"), Modifier.weight(1f)) { nav.sheetSleep = true }
                 if (t.platform != Platform.LOCAL && t.platform != Platform.IMPORTED) TuiButton("D", tx("下载"), Modifier.weight(1f)) { scope.launch { b.downloads.enqueue(listOf(t)) } }
-                TuiButton("Q", tx("音质"), Modifier.weight(1f)) { nav.sheetQuality = true }
+                if (st.canChooseQuality) TuiButton("Q", tx("音质"), Modifier.weight(1f)) { nav.sheetQuality = true }
                 if (t.platform == Platform.NETEASE && st.context?.type == QueueContext.Type.FM) TuiButton("X", tx("不喜欢"), Modifier.weight(1f)) { scope.launch { b.discover.fmTrash(t.id); b.playback.next() } }
                 val ctxP = androidx.compose.ui.platform.LocalContext.current
                 TuiButton("O", tx("设备"), Modifier.weight(1f)) { openOutputSwitcher(ctxP) }
             }
         } else @OptIn(ExperimentalLayoutApi::class)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TuiKey(tx("空格"), if (st.isPlaying) tx("暂停") else tx("播放")) { b.playback.toggle() }
+            TuiKey(tx("空格"), if (st.isPlaying) tx("暂停") else tx("播放"), begins = true) { b.playback.toggle() }
             TuiKey("<", tx("上一首")) { b.playback.previous() }
             TuiKey(">", tx("下一首")) { b.playback.next() }
             TuiKey("M", modeKey, fade = true, onLong = { nav.sheetMode = true }) { cycle() }
@@ -687,7 +719,7 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
             if (t.platform != Platform.LOCAL && t.platform != Platform.IMPORTED) TuiKey("D", tx("下载")) { scope.launch { b.downloads.enqueue(listOf(t)) } }
             if (t.platform == Platform.NETEASE && st.context?.type == QueueContext.Type.FM) TuiKey("X", tx("不喜欢")) { scope.launch { b.discover.fmTrash(t.id); b.playback.next() } }
             TuiKey("S", tx("定时")) { nav.sheetSleep = true }
-            TuiKey("Q", tx("音质")) { nav.sheetQuality = true }
+            if (st.canChooseQuality) TuiKey("Q", tx("音质")) { nav.sheetQuality = true }
             val ctxO = androidx.compose.ui.platform.LocalContext.current
             TuiKey("O", tx("设备")) { openOutputSwitcher(ctxO) }
             TuiKey("F", tx("更多")) { nav.menuTrack = t }
@@ -738,9 +770,9 @@ private fun TuiTab(n: String, label: String, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TuiKey(k: String, label: String, fade: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun TuiKey(k: String, label: String, fade: Boolean = false, begins: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val p = LocalInk.current.palette
-    Row(Modifier.heightIn(min = 36.dp).then(if (onLong != null) Modifier.tapHold(onClick, onLong) else Modifier.tap(onClick)).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = 36.dp).then(if (begins) KeyPlace(begins = true) else Modifier).then(if (onLong != null) Modifier.tapHold(onClick, onLong) else Modifier.tap(onClick)).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.background(p.fg).padding(horizontal = 4.dp)) { Txt(k, if (k.any { it.code > 0x7E }) 12.sp else 15.sp, family = InkFonts.term, color = p.bg) }
         Spacer(Modifier.width(5.dp))
         if (fade) androidx.compose.animation.Crossfade(label, animationSpec = tween(280), label = "key") { Txt(it, 12.sp) } else Txt(label, 12.sp)
@@ -752,11 +784,15 @@ private fun TuiKey(k: String, label: String, fade: Boolean = false, onLong: (() 
 @Composable
 fun WideShellD(nav: Nav) {
     val ink = LocalInk.current
-    Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).windowInsetsPadding(WindowInsets.displayCutout)) {
-        Column(Modifier.width(330.dp).fillMaxHeight()) {
+    val panel = rememberPanelWidth()
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).windowInsetsPadding(WindowInsets.displayCutout).tvEdges()) {
+    Row(Modifier.fillMaxSize()) {
+        Column(Modifier.width(panel.live).fillMaxHeight().pane()) {
             CompositionLocalProvider(LocalSelfTest provides SelfTestFlag.on) { Faceplate(nav, Modifier.weight(1f).padding(start = 18.dp)) }
             Box(Modifier.padding(start = 18.dp)) { KeysD(nav) }
         }
-        Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp).border(1.dp, ink.faceLine)) { TrueScreen(on = ink.trueScreen, Modifier.fillMaxSize()) { PageHost(nav.top, nav.dir, Modifier.bootReveal()) { Box(Modifier.fillMaxSize().background(ink.palette.bg).dotField()) { Page(nav, it) } } } }
+        Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp).border(1.dp, ink.faceLine).pane()) { TrueScreen(on = ink.trueScreen, Modifier.fillMaxSize()) { PageHost(nav.top, nav.dir, Modifier.bootReveal()) { Box(Modifier.fillMaxSize().background(ink.palette.bg).dotField()) { Page(nav, it) } } } }
+    }
+    PanelEdge(panel, grow = 1, Modifier.offset(x = panel.live - 6.dp))
     }
 }

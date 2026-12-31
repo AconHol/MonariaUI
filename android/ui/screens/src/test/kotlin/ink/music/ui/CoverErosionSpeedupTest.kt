@@ -100,10 +100,10 @@ class CoverErosionSpeedupTest {
             setFloatUniform("rounding", 0f); setFloatUniform("frameRound", 0f); setFloatUniform("bloom", 1f)
             // (round a frame, as the player sets them: corners round, all of the drift, the corona's contrast)
             setFloatUniform("outline", 1f, 1f); setFloatUniform("squareP", 2f); setFloatUniform("upKeep", 1f); setFloatUniform("toneC", .3f)
-            RimTable().none(this)
+            RimTable().none(ink.music.ui.theme.AgslInputs(this))
         }
         setFloatUniform("seeds", 11.5f, 3.25f)
-        if (src !== reference) RagTable().apply(this, 11.5f, band, side, c.cell)
+        if (src !== reference) RagTable().apply(ink.music.ui.theme.AgslInputs(this), 11.5f, band, side, c.cell)
         setInputShader("artA", art(1))
         setInputShader("artB", art(2))
         setInputShader("fibre", art(3))

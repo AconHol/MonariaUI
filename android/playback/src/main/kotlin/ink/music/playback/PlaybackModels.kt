@@ -37,6 +37,7 @@ internal const val CONTEXT = "ink.context"
 internal const val SLEEP_END = "ink.sleepEnd"
 internal const val SLEEP_MODE = "ink.sleepMode"
 internal const val LX_SOURCE = "ink.lxSource"
+internal const val FROM_FILE = "ink.fromFile"
 internal const val QUALITY = "ink.quality"
 internal const val ERROR = "ink.error"
 /** Items that failed to play in this queue (the player skips them): their media ids. */

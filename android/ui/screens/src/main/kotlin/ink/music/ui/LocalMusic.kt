@@ -159,20 +159,40 @@ private fun languageName(tag: String): String {
 
 // ---------- drawers ----------
 
+/** Opens the orders of a list. In full ink once the list has an order of its own; [name] says which, where there is room for it. */
+@Composable
+internal fun SortButton(ordered: Boolean, name: String? = null, onClick: () -> Unit) {
+    val p = LocalInk.current.palette
+    Row(Modifier.height(38.dp).widthIn(min = 38.dp).tap(onClick = onClick).padding(start = if (name == null) 0.dp else 9.dp, end = if (name == null) 0.dp else 2.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        name?.let { Txt(it, 12.sp, color = p.mu); Spacer(Modifier.width(7.dp)) }
+        Icon(Ic.sort, color = if (ordered) p.fg else p.mu)
+    }
+}
+
 /** 本地音乐's order. */
 @Composable
 fun LocalSortSheet(onClose: () -> Unit) {
     val b = LocalBackend.current
-    SortSheet(LocalSort.entries, b.settings.settings.collectAsStateWithLifecycle().value.localSort, ::sortName, onClose) { sort -> b.settings.update { it.copy(localSort = sort) } }
+    SortSheet(LocalSort.entries, b.settings.settings.collectAsStateWithLifecycle().value.localSort, ::sortName, ::sortIcon, onClose) { sort -> b.settings.update { it.copy(localSort = sort) } }
 }
 
 /** The order of one playlist's songs. */
 @Composable
 fun SongSortSheet(list: Long, onClose: () -> Unit) {
     val b = LocalBackend.current
-    SortSheet(SongSort.entries, b.settings.settings.collectAsStateWithLifecycle().value.songSorts[list] ?: SongSort.DEFAULT, ::sortName, onClose) { sort ->
+    SortSheet(SongSort.entries, b.settings.settings.collectAsStateWithLifecycle().value.songSorts[list] ?: SongSort.DEFAULT, ::sortName, ::sortIcon, onClose) { sort ->
         b.settings.update { it.copy(songSorts = if (sort == SongSort.DEFAULT) it.songSorts - list else it.songSorts + (list to sort)) }
     }
+}
+
+private fun sortIcon(sort: LocalSort) = when (sort) {
+    LocalSort.TITLE -> Ic.letter; LocalSort.ARTIST -> Ic.user; LocalSort.ALBUM -> Ic.disc
+    LocalSort.ADDED -> Ic.plus; LocalSort.YEAR -> Ic.calendar; LocalSort.DURATION -> Ic.clock
+}
+
+private fun sortIcon(sort: SongSort) = when (sort) {
+    SongSort.DEFAULT -> Ic.list; SongSort.TITLE -> Ic.letter; SongSort.ARTIST -> Ic.user; SongSort.ALBUM -> Ic.disc; SongSort.DURATION -> Ic.clock
 }
 
 internal fun sortName(sort: SongSort) = when (sort) {
@@ -195,7 +215,7 @@ internal fun List<Track>.inOrder(sort: SongSort): List<Track> = when (sort) {
 }
 
 @Composable
-private fun <T> SortSheet(all: List<T>, chosen: T, name: (T) -> String, onClose: () -> Unit, choose: suspend (T) -> Unit) {
+private fun <T> SortSheet(all: List<T>, chosen: T, name: (T) -> String, icon: (T) -> String, onClose: () -> Unit, choose: suspend (T) -> Unit) {
     val ink = LocalInk.current; val p = ink.palette; val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().background(p.bg).padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp)) {
         Txt(tx("排序"), 15.sp, weight = FontWeight.Bold, family = ink.headFont, modifier = Modifier.padding(bottom = 6.dp))
@@ -203,6 +223,7 @@ private fun <T> SortSheet(all: List<T>, chosen: T, name: (T) -> String, onClose:
             .tap { scope.launch { choose(sort); onClose() } },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Refresh(sort == chosen) { on -> Box(Modifier.size(14.dp).border(1.5.dp, p.fg).padding(3.dp)) { if (on) Box(Modifier.fillMaxSize().background(p.fg)) } }
+            Icon(icon(sort), size = 18.dp)
             Txt(name(sort), 14.sp)
         }
     }

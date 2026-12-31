@@ -34,6 +34,7 @@ import ink.music.core.testing.FakeBackend
 import ink.music.ui.theme.InkTheme
 import ink.music.ui.theme.Refresh
 import ink.music.ui.theme.runtimeShaders
+import ink.music.ui.theme.shaderEffects
 import java.nio.ByteOrder
 import java.time.Duration
 import kotlinx.coroutines.runBlocking
@@ -49,7 +50,7 @@ import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSystemProperties
 
 /**
- * Before Android 13 the interface is drawn onto the window itself and changes are cut out by blending: a cut that goes too
+ * On Android 8 and 9 the interface is drawn onto the window itself and changes are cut out by blending: a cut that goes too
  * deep leaves the window without a colour there, which a screen shows black. Reported from tablets (2026-12-22): the lyrics
  * beside the page, and the artist page as its introduction opens. Every frame of both is looked at here, on a tablet.
  * (Its own sandbox: the switch to the older path is read once.)
@@ -70,8 +71,8 @@ class LegacyHolesTest {
         if (config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true) this else children.firstNotNullOfOrNull { it.named(text) }
 
     private fun older() {
-        ShadowSystemProperties.override("debug.ink.legacy_screen", "1")
-        assertFalse("the older path", runtimeShaders)
+        ShadowSystemProperties.override("debug.ink.legacy_screen", "2")
+        assertFalse("the older path", runtimeShaders || shaderEffects)
         ShadowChoreographer.setPaused(true); ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
     }
 

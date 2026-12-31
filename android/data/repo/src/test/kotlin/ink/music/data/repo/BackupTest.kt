@@ -47,6 +47,16 @@ class BackupTest {
         assertEquals(setOf("rows","next"),storageJson.encodeToJsonElement(lists).jsonObject.keys)
     }
 
+    @Test fun theListeningRecordComesAlongAndOldBackupsHaveNone() {
+        val heard = ListeningArchive(listOf(song), plays = listOf("1000 ${song.id} -1 FINISHED 0 480 60000 1 0 60000 0"), ways = listOf(ArchivedWay(output = OutputKind.WIRED)))
+        val whole = backup.copy(listening = heard)
+        assertEquals(whole,storageJson.decodeFromString<LocalArchive>(storageJson.encodeToString(whole.checkFormat())).checkFormat())
+        assertNull(storageJson.decodeFromString<LocalArchive>(storageJson.encodeToString(backup)).listening)
+        assertTrue(runCatching { whole.copy(listening = heard.copy(plays = listOf("1000"))).checkFormat() }.isFailure)
+        // and the page's own restore takes this file too
+        assertEquals(heard,storageJson.decodeFromString<ListeningFile>(storageJson.encodeToString(whole)).listening)
+    }
+
     @Test fun mergeRemapsCollidingIdsPreservesEditsAndIsIdempotent() {
         val old = LocalCollection().create("Other",emptyList())
         val merged = old.combineBackup(lists)

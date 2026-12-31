@@ -26,8 +26,6 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
@@ -83,13 +81,17 @@ fun PixelText(
     val k0 = max(2, (with(density) { textSize.toPx() } / 12f).roundToInt())
     // under the true-screen panel, cells are whole multiples of the panel pitch and sit on its grid
     val k = if (grid == null) k0 else max(grid.cell, (k0.toFloat() / grid.cell).roundToInt() * grid.cell)
+    // the panel puts the seams between its pixels, or makes them round, itself. With the cells' own seams under it, light
+    // text on a dark bar was sampled where the bar showed through them, and came out dim and smeared
+    val shape = if (grid == null) cell else Cell.Solid
     val ctx = LocalContext.current
     val state = remember { PixelState() }
+    val place = rememberPanelPlace()
     val filter = remember(color) { ColorFilter.tint(color, BlendMode.SrcIn) }
     // only centre and end alignment take the full width; Unspecified / Start / Justify hug the text
     val fill = align == TextAlign.Center || align == TextAlign.End || align == TextAlign.Right
     Layout(
-        modifier = modifier.semantics { this.text = androidx.compose.ui.text.AnnotatedString(text) }.then(if (grid != null) Modifier.onPlaced { state.pos = it.positionInWindow() } else Modifier).drawBehind {
+        modifier = modifier.semantics { this.text = androidx.compose.ui.text.AnnotatedString(text) }.panelPlace(place).drawBehind {
             val r = state.result ?: return@drawBehind
             val img = r.image ?: return@drawBehind
             var x = when (align) {
@@ -98,10 +100,7 @@ fun PixelText(
                 else -> 0f
             }
             var y = 0f
-            if (grid != null) {
-                val g = grid.cell.toFloat(); val rx = state.pos.x - grid.origin.x + x; val ry = state.pos.y - grid.origin.y
-                x += kotlin.math.ceil(rx / g) * g - rx; y = kotlin.math.ceil(ry / g) * g - ry
-            }
+            if (grid != null) place.snap(x, 0f).let { x = it.x; y = it.y }
             translate(0f, y) {
             if (ghost) r.ghost?.let { drawImage(it, Offset(x, 0f), alpha = .07f, colorFilter = filter) }
             if (progress >= 0f && r.layout != null) {
@@ -139,14 +138,14 @@ fun PixelText(
         content = {},
     ) { _, c ->
         val cols = if (c.hasBoundedWidth) c.maxWidth / k else 4096
-        val r = render(ctx, text, k, cols, maxLines, cell, bold, ghost, center = align == TextAlign.Center)
+        val r = render(ctx, text, k, cols, maxLines, shape, bold, ghost, center = align == TextAlign.Center)
         state.result = r
         val w = if (fill && c.hasBoundedWidth) c.maxWidth else r.width
         layout(w.coerceIn(c.minWidth, c.maxWidth), r.height.coerceIn(c.minHeight, c.maxHeight)) {}
     }
 }
 
-private class PixelState { var result by mutableStateOf<Rendered?>(null); var pos by mutableStateOf(Offset.Zero) }
+private class PixelState { var result by mutableStateOf<Rendered?>(null) }
 
 private class Rendered(val image: ImageBitmap?, val ghost: ImageBitmap?, val width: Int, val height: Int, val bytes: Int,
                        val layout: StaticLayout? = null, val k: Int = 1, val text: String = "")

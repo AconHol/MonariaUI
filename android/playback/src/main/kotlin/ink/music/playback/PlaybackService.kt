@@ -31,8 +31,11 @@ import ink.music.data.repo.encodeAppError
 import ink.music.data.repo.LocalListeningHistory
 import ink.music.data.repo.StoredTrack
 import ink.music.data.repo.storageJson
+import ink.music.playback.usb.UsbOutput
+import ink.music.playback.usb.UsbRoute
 import javax.inject.Inject
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -52,10 +55,13 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var settings: SettingsRepository
     @Inject lateinit var user: UserRepository
     @Inject lateinit var history: LocalListeningHistory
+    @Inject lateinit var record: ink.music.data.repo.LocalListeningRecord
+    @Inject @ink.music.data.repo.BackendScope lateinit var backend: CoroutineScope
     @Inject lateinit var lyricsRepository: LyricsRepository
     @Inject lateinit var discover: DiscoverRepository
     @Inject lateinit var auth: AuthRepository
     @Inject lateinit var local: ink.music.core.contract.LocalLibrary
+    @Inject lateinit var exclusive: ink.music.playback.usb.UsbExclusive
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var player: ExoPlayer
@@ -77,15 +83,30 @@ class PlaybackService : MediaSessionService() {
     private var queueOwner: Long? = null
     private var queueChanged = false
     private val resolvedVersions = mutableMapOf<String, SongVersion>()
-    private val qualityByItem = mutableMapOf<String, Pair<Quality, String?>>()
+    private val qualityByItem = mutableMapOf<String, Playing>()
     private val failedItems = mutableSetOf<String>()
     private var lastExtras = SessionInfo(null, null, null, null, false, emptySet())
     /** The song last noted as played: once each time it comes on, not each time it goes on after a pause. */
-    private var heard: String? = null
+    private var noted: String? = null
+    // (written one after the other, on the application's scope: the last stretch is saved as the service goes)
+    private val stretches = Channel<ListenedStretch>(Channel.UNLIMITED)
+    private val listened = ListenedTime(SystemClock::elapsedRealtime, object : ListenedTime.Clock {
+        override fun utc() = System.currentTimeMillis()
+        override fun offset(utc: Long) = java.util.TimeZone.getDefault().getOffset(utc).toLong()
+    }, object : ListenedTime.Scene {
+        override val position get() = player.currentPosition
+        override val list get() = context?.model()
+        override val way get() = listeningWay()
+    }) { stretches.trySend(it); outputs.settle() }
+    private lateinit var heard: ListenedPlayer
     private var bufferUpdatePending = false
     private lateinit var sleepDetector: SleepDetector
     private var closingAtEnd = false
+    private lateinit var usb: UsbRoute
+    private lateinit var outputs: OutputWatch
     private var persistent = false
+    private val damaged = DamagedPlaces()
+    private var withOthers = false
     private var notificationLyrics = false
     private var lyricTrack: Long? = null
     private var lyricOrder: List<LyricSource> = LyricSource.entries
@@ -98,12 +119,14 @@ class PlaybackService : MediaSessionService() {
         val sources = TrackSourceFactory(resolver, scope) { id, audio ->
             scope.launch {
                 if (audio.version == null) resolvedVersions.remove(id) else resolvedVersions[id] = audio.version
-                qualityByItem[id] = audio.quality to audio.lxSource
+                qualityByItem[id] = Playing(audio.quality, audio.lxSource, audio.file)
                 publish()
             }
         }
-        player = ExoPlayer.Builder(this, PulseRenderersFactory(this), sources).setUseLazyPreparation(true).build().apply {
-            setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
+        val main = Handler(Looper.getMainLooper())
+        val dac = UsbOutput({ from, event -> main.post { usb.on(from, event) } })
+        player = ExoPlayer.Builder(this, PulseRenderersFactory(this, dac, SystemRate(this) { settings.settings.value.speakerRate }), sources).setUseLazyPreparation(true).build().apply {
+            setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, !settings.settings.value.playWithOthers)
             setHandleAudioBecomingNoisy(true)
             setLoop(RepeatMode.ALL)
         }
@@ -112,6 +135,9 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notification)
         sessionPlayer = SessionArtworkPlayer(player)
         sessionPlayer.applySettings(settings.settings.value)
+        usb = UsbRoute(this, player, dac, exclusive, { settings.settings.value.pauseOnUnplug }, { step -> sessionPlayer.setUsbVolume(step, usb) })
+        outputs = OutputWatch(this, { usb.held }) { if (settings.settings.value.pauseOnUnplug && player.playWhenReady) player.pause() }
+        outputs.start()
         val builder = MediaSession.Builder(this, sessionPlayer).setCallback(callback)
             .setBitmapLoader(sessionBitmapLoader(this, local))
             // Controllers interpolate from timestamped playback state. Skip background position broadcasts.
@@ -121,7 +147,9 @@ class PlaybackService : MediaSessionService() {
             builder.setSessionActivity(PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE))
         }
         session = builder.build()
+        heard = ListenedPlayer(player, listened).also(player::addListener)
         player.addListener(listener)
+        scope.launch { exclusive.target.collect(usb::use) }
         scope.launch {
             val owner = LOCAL_ACCOUNT_ID
             queueOwner = owner
@@ -146,6 +174,7 @@ class PlaybackService : MediaSessionService() {
         }
         // 睡眠: ~45 minutes without movement, then the same close as a countdown reaching zero, and the mode ends
         sleepDetector = SleepDetector(this, onVerdictChanged = ::publish) { autoClose(); publish() }
+        backend.launch { for (stretch in stretches) record.save(stretch) }
         scope.launch { settings.settings.collect(::applySettings) }
         scope.launch {
             // Current lyric line for the notification / lock screen.
@@ -168,7 +197,10 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             while (isActive) {
                 delay(2_500)
-                if (player.isPlaying) checkpoint()
+                if (player.isPlaying) {
+                    checkpoint()
+                    listened.tick()
+                }
             }
         }
     }
@@ -231,6 +263,11 @@ class PlaybackService : MediaSessionService() {
     private fun applySettings(config: AppSettings) {
         applyGain()
         player.setHandleAudioBecomingNoisy(config.pauseOnUnplug)
+        if (withOthers != config.playWithOthers) {
+            withOthers = config.playWithOthers
+            // without the focus nothing pauses this music for another app, nor another app for this music
+            player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, !withOthers)
+        }
         notificationLyrics = config.lockscreenLyrics
         if (lyricOrder != config.enabledLyricSources) {
             lyricOrder = config.enabledLyricSources
@@ -239,6 +276,7 @@ class PlaybackService : MediaSessionService() {
             lyricLines = emptyList()
             sessionPlayer.setLyric(null)
         }
+        heard.on = config.listeningRecord
         if (persistent != config.persistentNotification) {
             persistent = config.persistentNotification
             triggerNotificationUpdate()
@@ -247,6 +285,15 @@ class PlaybackService : MediaSessionService() {
         updateMediaButtons()
         sessionPlayer.applySettings(config)
         if (refreshNotification) triggerNotificationUpdate()
+    }
+
+    private fun listeningWay(): ListenedWay {
+        val id = player.currentMediaItem?.mediaId
+        val playing = qualityByItem[id]
+        val song = resolvedVersions[id]?.song ?: player.currentMediaItem?.track()
+        val origin = if (playing == null) null else if (!playing.file) AudioOrigin.ONLINE
+            else if (song?.platform == Platform.LOCAL) AudioOrigin.LOCAL else AudioOrigin.DOWNLOAD
+        return ListenedWay(playing?.quality, origin, if (usb.held) OutputKind.USB else outputs.kind(), player.repeat(), player.playbackParameters.speed)
     }
 
     private fun updateMediaButtons() {
@@ -485,11 +532,11 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             applyGain()
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) mediaItem?.track()?.let { resolver.versions.playing(it.id) }
-            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) heard = null
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) noted = null
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) heard = null
+            if (playbackState == Player.STATE_ENDED) noted = null
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
@@ -501,8 +548,9 @@ class PlaybackService : MediaSessionService() {
             }
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED)) {
                 val item = player.currentMediaItem
-                if (item != null && player.isPlaying && item.mediaId != heard) {
-                    heard = item.mediaId
+                if (player.isPlaying) outputs.settle()
+                if (item != null && player.isPlaying && item.mediaId != noted) {
+                    noted = item.mediaId
                     item.track()?.let { scope.launch { history.record(authUid(), it) } }
                 }
             }
@@ -544,6 +592,13 @@ class PlaybackService : MediaSessionService() {
                 player.seekTo(index,pos)
                 player.prepare()
                 return
+            }
+            if (failure.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED && item != null) {
+                damaged.after(item.mediaId, player.currentPosition, player.duration.coerceAtLeast(0))?.let { at ->
+                    player.seekTo(player.currentMediaItemIndex, at)
+                    player.prepare()
+                    return
+                }
             }
             val sourceError = generateSequence(failure.cause) { it.cause }.filterIsInstance<SourceFailure>().firstOrNull()?.error
             error = sourceError ?: when (failure.errorCode) {
@@ -600,7 +655,7 @@ class PlaybackService : MediaSessionService() {
             info.context?.let { putString(CONTEXT, storageJson.encodeToString(it)) }
             info.sleep?.let { putLong(SLEEP_END, it) }
             if (info.sleepMode) putBoolean(SLEEP_MODE, true)
-            info.quality?.let { putString(QUALITY, it.first.name); putString(LX_SOURCE, it.second) }
+            info.playing?.let { putString(QUALITY, it.quality.name); putString(LX_SOURCE, it.source); if (it.file) putBoolean(FROM_FILE, true) }
             info.error?.let { putString(ERROR, it.encodeAppError()) }
             if (info.failed.isNotEmpty()) putStringArray(FAILED, info.failed.toTypedArray())
         })
@@ -636,14 +691,22 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         sleepDetector.stop()
+        listened.finish(ListenedEnd.STOPPED)
+        stretches.close()
         checkpoint()
         scope.cancel()
+        player.removeListener(heard)
         player.removeListener(listener)
         buffer.clear()
+        outputs.stop()
+        usb.close()
         session.release()
         player.release()
         super.onDestroy()
     }
 
-    private data class SessionInfo(val context: SavedContext?, val sleep: Long?, val quality: Pair<Quality, String?>?, val error: AppError?, val sleepMode: Boolean, val failed: Set<String>)
+    /** What a queue entry plays: its quality, the source it came from, and whether it is a file on the phone. */
+    private data class Playing(val quality: Quality, val source: String?, val file: Boolean)
+
+    private data class SessionInfo(val context: SavedContext?, val sleep: Long?, val playing: Playing?, val error: AppError?, val sleepMode: Boolean, val failed: Set<String>)
 }

@@ -27,6 +27,7 @@ abstract class RepositoryBindings {
     @Binds internal abstract fun local(impl: DeviceMusic): LocalLibrary
     @Binds internal abstract fun auth(impl: LiveAuthRepository): AuthRepository
     @Binds internal abstract fun user(impl: LiveUserRepository): UserRepository
+    @Binds internal abstract fun listened(impl: LocalListeningRecord): ListeningRecord
     @Binds internal abstract fun discover(impl: LiveDiscoverRepository): DiscoverRepository
     @Binds internal abstract fun playlist(impl: LivePlaylistRepository): PlaylistRepository
     @Binds internal abstract fun catalog(impl: LiveCatalogRepository): CatalogRepository
@@ -59,4 +60,7 @@ object RepositoryModule {
             .build()
 
     @Provides fun dao(database: BackendDatabase): BackendDao = database.backendDao()
+
+    @Provides @Singleton fun listened(@ApplicationContext context: Context): ListenedDatabase =
+        Room.databaseBuilder(context, ListenedDatabase::class.java, "ink_listening.db").build()
 }

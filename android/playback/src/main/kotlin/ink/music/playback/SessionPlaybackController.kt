@@ -361,7 +361,7 @@ internal class SessionPlaybackController @Inject constructor(
             player.repeat(), extras.getLong(SLEEP_END, -1).takeIf { it > 0 },
             Quality.entries.firstOrNull { it.name == extras.getString(QUALITY) }, decodeAppError(extras.getString(ERROR)),
             extras.getBoolean(SLEEP_MODE, false), upNext(player, index, queue, extras.getStringArray(FAILED)?.toSet().orEmpty()),
-            lxSource = extras.getString(LX_SOURCE))
+            lxSource = extras.getString(LX_SOURCE), fromFile = extras.getBoolean(FROM_FILE, false))
     }
 
     /**

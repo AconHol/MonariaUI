@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -44,8 +45,10 @@ object DesktopLyrics {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = (app.resources.displayMetrics.heightPixels * .12f).toInt()
         }
+        val kept = app.getSharedPreferences("desktop_lyrics", Context.MODE_PRIVATE)
+        at = IntOffset(kept.getInt("x", 0), kept.getInt("y", (app.resources.displayMetrics.heightPixels * .12f).toInt()))
+        place(app, lp)
         val o = OverlayOwner().also { it.start() }
         val v = ComposeView(app)
         val outsideTaps = mutableIntStateOf(0)
@@ -58,11 +61,29 @@ object DesktopLyrics {
         v.setViewTreeLifecycleOwner(o); v.setViewTreeSavedStateRegistryOwner(o)
         v.setContent {
             DesktopLyricView(playback, lyrics, settings,
-                onMove = { dx, dy -> lp.x += dx; lp.y += dy; runCatching { wm.updateViewLayout(v, lp) } },
+                onMove = { dx, dy ->
+                    at = IntOffset(lp.x + dx, lp.y + dy)
+                    lp.x = at.x; lp.y = at.y
+                    runCatching { wm.updateViewLayout(v, lp) }
+                    keep?.cancel()
+                    keep = scope.launch { kotlinx.coroutines.delay(400); kept.edit().putInt("x", at.x).putInt("y", at.y).apply() }
+                },
+                onScreen = { place(app, lp); if (view === v) runCatching { wm.updateViewLayout(v, lp) } },
                 onClose = { scope.launch { settings.update { it.copy(desktopLyrics = false) } } },
                 onWidth = { w -> width(wm, v, lp, w) }, outsideTaps = outsideTaps.intValue)
         }
         runCatching { wm.addView(v, lp); view = v; owner = o }.onFailure { o.stop() }
+    }
+
+    // where the user put it, kept for the next time; on a screen turned the other way it stays within that screen, and
+    // goes back once the screen turns back (locked, it could not be fetched from outside the screen)
+    private var at = IntOffset.Zero
+    private var keep: kotlinx.coroutines.Job? = null
+    private fun place(ctx: Context, lp: WindowManager.LayoutParams) {
+        val m = ctx.resources.displayMetrics
+        val edge = (64 * m.density).toInt()
+        lp.x = at.x.coerceIn(-(m.widthPixels / 2 - edge).coerceAtLeast(0), (m.widthPixels / 2 - edge).coerceAtLeast(0))
+        lp.y = at.y.coerceIn(0, (m.heightPixels - edge).coerceAtLeast(0))
     }
 
     private var want = 0

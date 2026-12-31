@@ -3,7 +3,9 @@ package ink.music.ui
 import androidx.compose.ui.graphics.graphicsLayer
 import ink.music.core.model.ALL_HOME_SECTIONS
 import kotlin.math.roundToInt
-import ink.music.ui.theme.runtimeShaders
+import ink.music.ui.theme.GlEffects
+import ink.music.ui.theme.glEffects
+import ink.music.ui.theme.shaderEffects
 import ink.music.ui.theme.Appear
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ink.music.core.contract.UsbOutputState
 import ink.music.core.model.*
 import ink.music.ui.theme.InkFonts
 import ink.music.ui.theme.Refresh
@@ -102,6 +105,8 @@ internal fun choices(scripts: List<LxScript> = emptyList()): Map<String, Choice<
             Triple(PlaylistOrder.DEFAULT, tx("默认顺序"), tx("按创建的先后排列")),
             Triple(PlaylistOrder.RECENT, tx("最近打开"), tx("最近打开的歌单排在前面，“我喜欢的音乐”始终第一")),
             Triple(PlaylistOrder.NAME, tx("名称"), tx("从 A 到 Z，中文按拼音与英文混排，“我喜欢的音乐”始终第一"))), { it.playlistOrder }, { s, v -> s.copy(playlistOrder = v) }),
+        "coverPress" to Choice(tx("长按封面"), listOf(Triple(CoverPress.VIEW, tx("查看封面"), null), Triple(CoverPress.SAVE, tx("保存图片"), null), Triple(CoverPress.OFF, tx("关闭"), null)),
+            { it.coverPress }, { s, v -> s.copy(coverPress = v) }),
         "language" to Choice(tx("语言"), listOf(Triple(AppLanguage.SYSTEM, tx("跟随系统"), null), Triple(AppLanguage.ZH, "中文", null), Triple(AppLanguage.EN, "English", null)),
             { it.language }, { s, v -> s.copy(language = v) }),
         "stream" to Choice(tx("在线播放音质"), q.map { Triple(it.first, it.second, qs[it.first]) }, { it.streamQuality }, { s, v -> s.copy(streamQuality = v) }),
@@ -152,13 +157,38 @@ internal fun Group(title: String) {
     else Txt(title, 11.sp, weight = FontWeight.SemiBold, color = p.mu, family = if (ink.isA) InkFonts.serif else InkFonts.sans, modifier = Modifier.padding(top = 18.dp, bottom = 2.dp))
 }
 
+/** USB 独占输出, and below it the DAC while it is on: what it is given now, or a tap to allow it. */
+@Composable
+private fun UsbRows(on: Boolean, change: () -> Unit) {
+    val usb = LocalBackend.current.usb
+    SettingRow(tx("USB 独占输出"), sw = on) { change(); if (!on) usb.askPermission() }
+    ScreenVisibility(on) {
+        val state by usb.state.collectAsStateWithLifecycle()
+        val value = when (state.stage) {
+            UsbOutputState.Stage.ABSENT -> tx("未连接")
+            UsbOutputState.Stage.NEEDS_PERMISSION -> tx("点按授权")
+            UsbOutputState.Stage.READY -> tx("已连接")
+            UsbOutputState.Stage.ACTIVE -> usbFormat(state)
+            UsbOutputState.Stage.FAILED -> tx("无法使用")
+        }
+        SettingRow(state.device.ifEmpty { tx("USB 解码器") }, value = value) { usb.askPermission() }
+    }
+}
+
+/** 24 bit / 96 kHz */
+internal fun usbFormat(state: UsbOutputState): String {
+    val khz = state.rate / 1000.0
+    return "${state.bits} bit / ${if (khz % 1 == 0.0) "%.0f".format(java.util.Locale.ROOT, khz) else "%.1f".format(java.util.Locale.ROOT, khz)} kHz"
+}
+
 /** The settings sections behind the first level (id → title, what it holds). */
 internal fun settingsSections(): List<Triple<String, String, String>> = listOf(
     Triple("personal", tx("个性设置"), tx("显示大小、字体、图标、首页栏目、趣味效果")),
     Triple("effects", tx("效果设置"), tx("图片显出、墨迹、模糊、仿真、刷新方式")),
     Triple("eink", tx("墨水屏"), tx("墨水屏优化、自动全刷、刷新闪烁")),
-    Triple("playback", tx("播放与下载"), tx("音质、缓存、耳机、通知、定时关闭、下载")),
+    Triple("playback", tx("播放与下载"), tx("音质、缓存、输出设备、通知、定时关闭、下载")),
     Triple("lyrics", tx("歌词"), tx("逐字、翻译、通知栏歌词、桌面歌词")),
+    Triple("record", tx("听歌记录"), tx("记录、导出、恢复、清空")),
     Triple("sources", tx("曲库与音源"), tx("音源管理、曲库、播放来源、歌词来源顺序")),
     Triple("general", tx("通用"), tx("语言、播放缓存、备份、调试信息")),
 )
@@ -217,15 +247,15 @@ fun SettingsPage(nav: Nav) {
                 ThemeId.C -> tx("模拟灰阶液晶屏：8 级灰阶，可见液晶像素格。")
                 ThemeId.D -> tx("模拟点阵屏：画面由圆形像素点组成，颜色级数有限。")
             }
-            // 兼容渲染 (debug) on an older Android: the full effects, by OpenGL
-            val full = trueScreenFull || (s.legacyScreen && legacyScreenAvailable)
+            // (on an older Android by OpenGL: 完整视觉效果 or, for Android 8 and 9, 兼容渲染 in the debug page)
+            val full = trueScreenFull || glEffects || (s.legacyScreen && legacyScreenAvailable)
             val tsSub = if (full) tsBase else tsBase + tx("（安卓 13 以下为简化效果）")
             SettingRow(tx("真实屏幕"), tsSub, sw = s.trueScreen) {
                 PanelSwitch.start(s.theme, ink.instant) { b.settings.update { it.copy(trueScreen = !it.trueScreen) } }
             }
             if (s.theme == ThemeId.C) SettingRow(tx("彩色像素"), if (s.trueScreen) tx("液晶像素显示彩色，封面保留颜色；关闭后为黑白灰阶。") else tx("液晶像素显示彩色；开启“真实屏幕”后生效。"),
                 sw = s.lcdColor) { set { it.copy(lcdColor = !it.lcdColor) } }
-            if (s.theme == ThemeId.A) SettingRow(tx("图片墨色"), if (full) tx("封面同样呈现墨粉浓淡；开启真实屏幕时封面转为灰度。") else tx("需要安卓 13 及以上版本。"),
+            if (s.theme == ThemeId.A) SettingRow(tx("图片墨色"), if (full) tx("封面同样呈现墨粉浓淡；开启真实屏幕时封面转为灰度。") else if (GlEffects.available) tx("需要在“效果设置”中开启“完整视觉效果”。") else tx("需要安卓 13 及以上版本。"),
                 sw = s.inkOnImages && full, enabled = full) { set { it.copy(inkOnImages = !it.inkOnImages) } }
 
             Group(tx("更多设置"))
@@ -255,7 +285,7 @@ private fun sectionValue(id: String, s: AppSettings): String = when (id) {
  * at once; each step is saved as it is reached, so the effect follows the drag.
  */
 @Composable
-private fun LevelRow(label: String, v: Float, min: Float, max: Float, step: Float = .05f, onChange: (Float) -> Unit) {
+internal fun LevelRow(label: String, v: Float, min: Float, max: Float, step: Float = .05f, onChange: (Float) -> Unit) {
     val ink = LocalInk.current
     val cur = rememberUpdatedState(v); val change = rememberUpdatedState(onChange)
     var held by remember { mutableStateOf<Float?>(null) }
@@ -283,7 +313,7 @@ private fun LevelRow(label: String, v: Float, min: Float, max: Float, step: Floa
             val k = 5.dp.toPx(); val x0 = k; val x1 = size.width - k; val y = size.height / 2f
             fun at(f: Float) = x0 + (f - min) / (max - min) * (x1 - x0)
             drawLine(ink.palette.mu, Offset(x0, y), Offset(x1, y), 1.dp.toPx())
-            var q = min
+            var q = kotlin.math.ceil(min * 4 - 1e-3f) / 4f
             while (q <= max + 1e-4f) {
                 val one = kotlin.math.abs(q - 1f) < 1e-4f
                 val hh = (if (one) 7.dp else 4.dp).toPx()
@@ -321,14 +351,18 @@ fun SettingsSectionPage(nav: Nav, r: Route.SettingsSection) {
                     choiceRow("fontScale")
                     choiceRow("iconStyle")
                     choiceRow("playlistOrder")
+                    choiceRow("coverPress")
                     SettingRow(tx("首页栏目"), tx("选择首页显示的栏目及其顺序。"), value = txf("显示 %d 项", homeSections().second.size)) { nav.go(Route.HomeSections) }
                     SettingRow(tx("显示接下来播放"), tx("在平板和横屏的播放侧栏中，于播放控制下方列出接下来播放的歌曲。"), sw = s.showUpNext) { set { it.copy(showUpNext = !it.showUpNext) } }
+                    val panels = panelKinds()
+                    if (panels.isNotEmpty()) SettingRow(tx("播放侧栏宽度"), tx("调整平板和横屏时播放侧栏的宽度，也可以直接拖动侧栏的边缘。"),
+                        value = panels.map { "${(s.panelScale(it) * 100).roundToInt()}%" }.distinct().joinToString(" · ")) { nav.go(Route.PanelWidth) }
                     Group(tx("趣味"))
                     // strength: shown under each effect while it is on (25%..200%, in 5% steps)
                     @Composable fun level(v: Float, f: (AppSettings, Float) -> AppSettings) = LevelRow(tx("强度"), v, .25f, 2f) { x -> set { f(it, x) } }
-                    // drawn by a shader: Android 13 and up
-                    val pulseOk = s.theme != ThemeId.D && runtimeShaders
-                    SettingRow(tx("墨韵律动"), when { s.theme == ThemeId.D -> tx("段码屏上不显示。"); !pulseOk -> tx("需要安卓 13 及以上版本。")
+                    // drawn by a shader: Android 10 and up
+                    val pulseOk = s.theme != ThemeId.D && shaderEffects
+                    SettingRow(tx("墨韵律动"), when { s.theme == ThemeId.D -> tx("段码屏上不显示。"); !pulseOk -> (if (GlEffects.available) tx("需要在“效果设置”中开启“完整视觉效果”。") else tx("需要安卓 10 及以上版本。"))
                         else -> tx("屏幕四周的淡墨随音乐呼吸，鼓点时向里晕开一点；中间的内容保持干净。") },
                         sw = s.inkGlow && pulseOk, enabled = pulseOk) { set { it.copy(inkGlow = !it.inkGlow) } }
                     if (s.inkGlow && pulseOk) {
@@ -381,6 +415,15 @@ fun SettingsSectionPage(nav: Nav, r: Route.SettingsSection) {
                         choiceRow("transition")
                     }
                     Txt(tx("这些设置跟随屏幕风格，三种屏幕各自保存一份。"), 11.sp, color = ink.palette.mu, maxLines = 3, modifier = Modifier.padding(vertical = 12.dp))
+                    if (GlEffects.available) {
+                        Group(tx("兼容性"))
+                        SettingRow(tx("完整视觉效果"), if (GlEffects.failed) tx("此设备的图形驱动未能运行这些效果，已改用简化效果；重新开启可再次尝试。")
+                            else tx("以 OpenGL 呈现与安卓 13 及以上相同的屏幕、墨粒与过渡效果；关闭后使用简化效果，更省电。"), sw = s.fullEffects && glEffects) {
+                            val on = !(s.fullEffects && glEffects)
+                            GlEffects.turn(on, again = true)
+                            set { it.copy(fullEffects = on) }
+                        }
+                    }
                 }
                 "eink" -> {
                     val info = LocalEinkInfo.current; val full = LocalFullRefresh.current
@@ -402,7 +445,10 @@ fun SettingsSectionPage(nav: Nav, r: Route.SettingsSection) {
                             set { it.copy(keepScreenOnPaused = !it.keepScreenOnPaused) }
                         }
                     }
-                    SettingRow(tx("拔出耳机时暂停"), sw = s.pauseOnUnplug) { set { it.copy(pauseOnUnplug = !it.pauseOnUnplug) } }
+                    SettingRow(tx("音频设备断开时暂停"), sw = s.pauseOnUnplug) { set { it.copy(pauseOnUnplug = !it.pauseOnUnplug) } }
+                    SettingRow(tx("与其他应用同时播放"), sw = s.playWithOthers) { set { it.copy(playWithOthers = !it.playWithOthers) } }
+                    SettingRow(tx("扬声器播放优化"), sw = s.speakerRate) { set { it.copy(speakerRate = !it.speakerRate) } }
+                    UsbRows(s.usbExclusive) { set { it.copy(usbExclusive = !it.usbExclusive) } }
                     SettingRow(tx("常驻通知"), tx("暂停后通知栏的播放控制仍然保留，不会被划掉。"), sw = s.persistentNotification) { set { it.copy(persistentNotification = !it.persistentNotification) } }
                     LocalSleepCountdownPreference.current?.let { preference ->
                         val enabled by preference.enabled.collectAsStateWithLifecycle(false)
@@ -424,6 +470,11 @@ fun SettingsSectionPage(nav: Nav, r: Route.SettingsSection) {
                         set { it.copy(desktopLyrics = !it.desktopLyrics) }
                     }
                     SettingRow(tx("桌面歌词样式"), tx("边框、底色、透明度、字号与宽度。")) { nav.go(Route.DesktopLyricSettings) }
+                }
+                "record" -> {
+                    SettingRow(tx("记录听歌时长"), sw = s.listeningRecord) { set { it.copy(listeningRecord = !it.listeningRecord) } }
+                    RecordRows()
+                    SureRow(tx("清空听歌记录"), tx("确认清空")) { b.record.clear() }
                 }
                 "sources" -> SourcesSection(nav)
                 "general" -> {
@@ -680,8 +731,8 @@ fun DebugPage(nav: Nav) {
             row(tx("屏幕"), "${conf.screenWidthDp} × ${conf.screenHeightDp} dp · ${conf.densityDpi} dpi")
             row(tx("窗口类型"), when (LocalWindow.current) { WindowKind.Phone -> tx("手机"); WindowKind.Landscape -> tx("横屏"); WindowKind.Tablet -> tx("平板") })
             row(tx("墨水屏"), if (eink.detected) eink.name ?: tx("已检测到") else tx("未检测到"))
-            row(tx("真实屏幕"), if (trueScreenFull) tx("完整效果") else if (s.legacyScreen && legacyScreenAvailable) tx("完整效果（OpenGL）") else tx("简化效果"))
-            if (!trueScreenFull) SettingRow(tx("兼容渲染（实验）"), if (legacyScreenAvailable) tx("安卓 13 以下没有运行时着色器。开启后，真实屏幕与电子纸纹理改由 OpenGL 渲染，效果与安卓 13 及以上相同；耗电略高，个别设备可能出现显示异常，届时请关闭。")
+            row(tx("真实屏幕"), if (trueScreenFull) tx("完整效果") else if (glEffects || s.legacyScreen && legacyScreenAvailable) tx("完整效果（OpenGL）") else tx("简化效果"))
+            if (!trueScreenFull && !glEffects) SettingRow(tx("兼容渲染（实验）"), if (legacyScreenAvailable) tx("安卓 13 以下没有运行时着色器。开启后，真实屏幕与电子纸纹理改由 OpenGL 渲染，效果与安卓 13 及以上相同；耗电略高，个别设备可能出现显示异常，届时请关闭。")
                 else tx("需要安卓 8.0 及以上版本。"), sw = s.legacyScreen && legacyScreenAvailable, enabled = legacyScreenAvailable) {
                 scope.launch { b.settings.update { it.copy(legacyScreen = !it.legacyScreen) } }
             }
@@ -800,6 +851,7 @@ fun DesktopLyricSettingsPage(nav: Nav) {
                     { set { it.copy(opacity = ((it.opacity * 10).roundToInt() + 1).coerceAtMost(10) / 10f) } })
                 stepper(tx("字号"), "${(st.scale * 100).roundToInt()}%", { set { it.stepSize(-1) } },
                     { set { it.stepSize(1) } })
+                SettingRow(tx("锁定位置"), sw = s.desktopLyricsLocked) { scope.launch { b.settings.update { it.copy(desktopLyricsLocked = !it.desktopLyricsLocked) } } }
                 SettingRow(tx("恢复默认样式")) { set { DesktopLyricStyle() } }
                 Spacer(Modifier.height(24.dp))
             }

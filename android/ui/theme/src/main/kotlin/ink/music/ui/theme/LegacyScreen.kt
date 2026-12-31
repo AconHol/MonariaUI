@@ -34,17 +34,22 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * 兼容渲染 (debug setting, before Android 13): the true screen and the e-paper toner with the very same shaders as on
+ * 完整视觉效果 (Android 10 to 12) and 兼容渲染 (a debug setting, Android 8 and 9): the true screen and the e-paper toner with the very same shaders as on
  * Android 13 and up, run by OpenGL ES 2.0 instead of RuntimeShader. The content draws into an off-screen surface
  * (a hardware canvas, so it renders as usual), a GL thread runs the panel shader over it into a TextureView shown in
  * its place. Touch and layout are untouched: the content stays where it is, only its pixels go the long way round.
  */
 val legacyScreenAvailable: Boolean get() = Build.VERSION.SDK_INT in 26..32 || forceLegacyScreen
 
-/** For trying the older path on a newer device: `setprop debug.ink.legacy_screen 1` (read once, at start). */
-internal val forceLegacyScreen: Boolean by lazy {
-    runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.ink.legacy_screen") == "1" }.getOrDefault(false)
+/**
+ * For trying an older Android's drawing on a newer device: `setprop debug.ink.legacy_screen 1` as Android 10 to 12 draws
+ * (by OpenGL, see [GlEffects]), 2 as Android 8 and 9 (the simpler drawing). Read once, at start.
+ */
+private val forced: String by lazy {
+    runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.ink.legacy_screen") as String }.getOrDefault("")
 }
+internal val forceLegacyScreen: Boolean get() = forced == "1" || forced == "2"
+internal val forceSimpleDrawing: Boolean get() = forced == "2"
 
 /**
  * RuntimeShader effects (the ink morph, the corona, the borderless cover, the ink wash...): Android 13 and up. Off with
@@ -66,10 +71,24 @@ val multiplyBlend: BlendMode = if (Build.VERSION.SDK_INT >= 29) BlendMode.Multip
 val LocalLegacyScreen = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** Which of the panel shaders to run (see ScreenSim's SIM, INK and SIM_INK). */
-internal class LegacyLook(val sim: Boolean, val tex: Boolean, val mode: Int, val cell: Int, val ink: Color, val paper: Color, val colour: Boolean)
+internal class LegacyLook(val sim: Boolean, val tex: Boolean, val mode: Int, val cell: Int, val ink: Color, val paper: Color, val colour: Boolean) {
+    /** What the shaders would work out of the ink and the paper alone, the same for every pixel of the screen: once, here. */
+    val fixed: Map<String, FloatArray> = run {
+        fun g(v: Float) = Math.pow(maxOf(v, 0f).toDouble(), 1.0 / 2.2)
+        fun lum(c: DoubleArray) = .299 * c[0] + .587 * c[1] + .114 * c[2]
+        val gi = doubleArrayOf(g(ink.red), g(ink.green), g(ink.blue)); val gp = doubleArrayOf(g(paper.red), g(paper.green), g(paper.blue))
+        val dd = DoubleArray(3) { gp[it] - gi[it] }
+        fun one(v: Double) = floatArrayOf(v.toFloat())
+        fun three(of: (Int) -> Double) = FloatArray(3) { of(it).toFloat() }
+        mapOf("gi" to three { gi[it] }, "gp" to three { gp[it] }, "dd" to three { dd[it] }, "li" to one(lum(gi)), "lp" to one(lum(gp)),
+            "invSpan" to one(1 / maxOf(lum(gp) - lum(gi), .001)), "invDD" to one(1 / maxOf(dd.sumOf { it * it }, .0001)),
+            "panelWhite" to three { gp[it] * .93 + if (it == 2) .02 else .012 }, "panelInk" to three { gi[it] * .65 + .3 * .35 })
+    }
+}
 
+/** [content] through the panel shader [look]; null: as it is (the pages stay the same ones, whichever it is). */
 @Composable
-internal fun LegacyScreenHost(look: LegacyLook, modifier: Modifier, content: @Composable () -> Unit) {
+internal fun LegacyScreenHost(look: LegacyLook?, modifier: Modifier, content: @Composable () -> Unit) {
     val parent = rememberCompositionContext()
     val current = rememberUpdatedState(content)
     AndroidView(modifier = modifier, factory = { ctx ->
@@ -83,29 +102,46 @@ internal fun LegacyScreenHost(look: LegacyLook, modifier: Modifier, content: @Co
 @SuppressLint("ViewConstructor")
 private class GlScreenLayout(context: Context) : FrameLayout(context) {
     val content = ComposeView(context)
-    private val output = TextureView(context)
+    private var output: TextureView? = null
     private val gl = GlPanel()
     private var redirect = false
+    /** A picture has come through the panel: until then the content shows as it is. */
+    private var seen = false
 
-    init {
-        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(output, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        output.isOpaque = true
-        output.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                gl.start(st, w, h) { post { redirect = true; invalidate() } }
-            }
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = gl.resize(w, h)
-            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { redirect = false; gl.stop(); return true }
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-        }
+    init { addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
+
+    fun setLook(look: LegacyLook?) {
+        if (look != null) { gl.setLook(look); if (output == null) open() } else if (output != null) close()
     }
 
-    fun setLook(look: LegacyLook) = gl.setLook(look)
+    private fun open() {
+        val out = TextureView(context)
+        out.isOpaque = true
+        out.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                gl.start(st, w, h) { post { if (output === out) { redirect = true; invalidate() } } }
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = gl.resize(w, h) { post { invalidate() } }
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { if (output === out || output == null) { redirect = false; seen = false; gl.stop() }; return true }
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) { if (output === out && redirect && !seen) { seen = true; invalidate() } }
+        }
+        output = out
+        addView(out, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    private fun close() {
+        val out = output ?: return
+        redirect = false; seen = false; output = null
+        removeView(out)
+        gl.stop()
+        invalidate()
+    }
 
     // the content is not part of this view's own drawing, so a change inside it must redraw this view (which draws
-    // it into the GL input again); Compose reports every layer change here, property-only ones included
-    override fun onDescendantInvalidated(child: View, target: View) { super.onDescendantInvalidated(child, target); if (redirect) invalidate() }
+    // it into the GL input again); Compose reports every layer change here, property-only ones included.
+    // Only the content's: a new picture from the panel shader is a change of [output], and answering that with another
+    // round kept the whole of it running at full speed with nothing moving on screen.
+    override fun onDescendantInvalidated(child: View, target: View) { super.onDescendantInvalidated(child, target); if (redirect && child === content) invalidate() }
 
     // the content draws into the GL input surface instead of the window; everything else (the output) as usual
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
@@ -115,12 +151,12 @@ private class GlScreenLayout(context: Context) : FrameLayout(context) {
             // not ready yet: the content shows as it is (the output view is still blank)
             return super.drawChild(canvas, child, drawingTime)
         }
-        val c = try { s.lockHardwareCanvas() } catch (_: Exception) { return super.drawChild(canvas, child, drawingTime) }
+        val c = try { s.lockHardwareCanvas() } catch (_: Exception) { postInvalidateDelayed(50); return super.drawChild(canvas, child, drawingTime) }
         try {
             c.drawColor(0, PorterDuff.Mode.CLEAR)
             super.drawChild(c, child, drawingTime)
         } finally { s.unlockCanvasAndPost(c) }
-        return false
+        return if (seen) false else super.drawChild(canvas, child, drawingTime)
     }
 
     fun release() { redirect = false; gl.stop() }
@@ -136,7 +172,8 @@ private class GlPanel {
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var inputTexture: SurfaceTexture? = null
     private var oes = 0; private var toner = 0
-    private var programs = HashMap<Int, Int>()
+    private class Program(val id: Int) { private val at = HashMap<String, Int>(); fun at(name: String) = at.getOrPut(name) { GLES20.glGetUniformLocation(id, name) } }
+    private var programs = HashMap<Int, Program>()
     private var w = 1; private var h = 1
     @Volatile private var look: LegacyLook? = null
     private val matrix = FloatArray(16)
@@ -147,6 +184,7 @@ private class GlPanel {
 
     fun start(out: SurfaceTexture, width: Int, height: Int, ready: () -> Unit) {
         stop()
+        if (glEffects) { GlEffects.trying(); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ GlEffects.fine() }, 2500) }
         val t = HandlerThread("ink-gl").also { it.start() }
         thread = t; handler = Handler(t.looper)
         w = width; h = height
@@ -159,7 +197,12 @@ private class GlPanel {
         }
     }
 
-    fun resize(width: Int, height: Int) { handler?.post { w = width; h = height; inputTexture?.setDefaultBufferSize(w, h) } }
+    /** [then]: the content is to be drawn again, at the new size. */
+    fun resize(width: Int, height: Int, then: () -> Unit) {
+        // (the first pictures after it may still go into buffers of the old size: a few more follow)
+        handler?.post { w = width; h = height; inputTexture?.setDefaultBufferSize(w, h); more = 3; then() }
+    }
+    private var more = 0
 
     fun stop() {
         val hd = handler ?: return
@@ -201,7 +244,7 @@ private class GlPanel {
         return true
     }
 
-    private fun program(kind: Int): Int = programs.getOrPut(kind) {
+    private fun program(kind: Int): Program = programs.getOrPut(kind) {
         fun compile(type: Int, src: String): Int {
             val s = GLES20.glCreateShader(type); GLES20.glShaderSource(s, src); GLES20.glCompileShader(s)
             val ok = IntArray(1); GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0)
@@ -213,7 +256,7 @@ private class GlPanel {
         GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, GlShaders.HEADER + when (kind) { 0 -> GlShaders.SIM; 1 -> GlShaders.INK; else -> GlShaders.SIM_INK }))
         GLES20.glBindAttribLocation(p, 0, "pos")
         GLES20.glLinkProgram(p)
-        p
+        Program(p)
     }
 
     private fun draw() {
@@ -225,27 +268,29 @@ private class GlPanel {
         val kind = if (l.sim && l.tex && l.mode == 0) 2 else if (l.sim) 0 else 1
         val p = program(kind)
         GLES20.glViewport(0, 0, w, h)
-        GLES20.glUseProgram(p)
+        GLES20.glUseProgram(p.id)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(p, "content"), 0)
+        GLES20.glUniform1i(p.at("content"), 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, toner)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(p, "toner"), 1)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(p, "texMatrix"), 1, false, matrix, 0)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(p, "size"), w.toFloat(), h.toFloat())
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(p, "cell"), l.cell.toFloat())
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(p, "mode"), l.mode.toFloat())
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(p, "colour"), if (l.colour) 1f else 0f)
-        GLES20.glUniform4f(GLES20.glGetUniformLocation(p, "ink"), l.ink.red, l.ink.green, l.ink.blue, 1f)
-        GLES20.glUniform4f(GLES20.glGetUniformLocation(p, "paper"), l.paper.red, l.paper.green, l.paper.blue, 1f)
+        GLES20.glUniform1i(p.at("toner"), 1)
+        GLES20.glUniformMatrix4fv(p.at("texMatrix"), 1, false, matrix, 0)
+        GLES20.glUniform2f(p.at("size"), w.toFloat(), h.toFloat())
+        GLES20.glUniform1f(p.at("cell"), l.cell.toFloat())
+        GLES20.glUniform1f(p.at("mode"), l.mode.toFloat())
+        GLES20.glUniform1f(p.at("colour"), if (l.colour) 1f else 0f)
+        GLES20.glUniform4f(p.at("ink"), l.ink.red, l.ink.green, l.ink.blue, 1f)
+        GLES20.glUniform4f(p.at("paper"), l.paper.red, l.paper.green, l.paper.blue, 1f)
+        for ((name, v) in l.fixed) if (v.size == 3) GLES20.glUniform3f(p.at(name), v[0], v[1], v[2]) else GLES20.glUniform1f(p.at(name), v[0])
         GLES20.glEnableVertexAttribArray(0)
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGL14.eglSwapBuffers(display, window)
+        if (more > 0) { more--; handler?.post { draw() } }
     }
 }
 
 /**
- * The panel shaders of ScreenSim, line for line in GLSL ES 1.0. `content.eval(p)` reads the content texture at the
+ * The panel shaders of ScreenSim, line for line in GLSL ES 1.0 (what depends on the ink and the paper alone comes worked out). `content.eval(p)` reads the content texture at the
  * pixel p (top-left origin, as AGSL), the values exactly as RuntimeShader sees them (8-bit, premultiplied).
  */
 internal object GlShaders {
@@ -269,6 +314,16 @@ uniform float mode;
 uniform float colour;
 uniform vec4 ink;
 uniform vec4 paper;
+// (of the ink and the paper alone: LegacyLook.fixed)
+uniform vec3 gi;
+uniform vec3 gp;
+uniform vec3 dd;
+uniform float li;
+uniform float lp;
+uniform float invSpan;
+uniform float invDD;
+uniform vec3 panelWhite;
+uniform vec3 panelInk;
 varying vec2 vPos;
 // (the values as they are: RuntimeShader's working space here is the window's sRGB, measured to match it exactly)
 vec4 eval(vec2 p) {
@@ -288,7 +343,7 @@ vec2 pixel() { return vec2(gl_FragCoord.x, size.y - gl_FragCoord.y); }
 """
     const val SIM = """
 vec3 over(vec4 c) { return c.rgb + paper.rgb * (1.0 - c.a); }
-float dithG(vec3 g, vec3 gi, vec3 dd, float invDD, float b) {
+float dithG(vec3 g, float b) {
     float t = clamp(dot(g - gi, dd) * invDD, 0.0, 1.0);
     return distance(g, gi + dd * t) < 0.06 ? 0.5 : b;
 }
@@ -298,32 +353,16 @@ void main() {
     if (mode < 0.5) {
         vec4 c0 = eval(p);
         if (marked(c0.a)) { gl_FragColor = vec4(over(c0), 1.0); return; }
-        vec3 gp = toG(paper.rgb);
         vec2 cap = floor(p / 2.0);
         float grain = fract(sin(dot(cap, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-        vec3 panelWhite = gp * 0.93 + vec3(0.012, 0.012, 0.02);
         if (isZero(c0.a) || (isOne(c0.a) && samePaper(c0.rgb))) { gl_FragColor = vec4(toL(clamp(panelWhite + grain * 0.032, 0.0, 1.0)), 1.0); return; }
-        vec3 gi = toG(ink.rgb);
-        float li = dot(gi, Y);
-        float lp = dot(gp, Y);
-        float invSpan = 1.0 / max(lp - li, 0.001);
-        vec3 dd = gp - gi;
-        float invDD = 1.0 / max(dot(dd, dd), 0.0001);
         vec3 og = toG(over(c0));
         float t = clamp((dot(og, Y) - li) * invSpan, 0.0, 1.0);
-        float q = clamp(floor(t * 15.0 + dithG(og, gi, dd, invDD, bayer4(p))) / 15.0, 0.0, 1.0);
-        vec3 panelInk = mix(gi, vec3(0.3), 0.35);
+        float q = clamp(floor(t * 15.0 + dithG(og, bayer4(p))) / 15.0, 0.0, 1.0);
         vec3 g = mix(panelInk, panelWhite, q) + grain * (0.01 + 0.022 * q);
         gl_FragColor = vec4(toL(clamp(g, 0.0, 1.0)), 1.0);
         return;
     }
-    vec3 gi = toG(ink.rgb);
-    vec3 gp = toG(paper.rgb);
-    float li = dot(gi, Y);
-    float lp = dot(gp, Y);
-    float invSpan = 1.0 / max(lp - li, 0.001);
-    vec3 dd = gp - gi;
-    float invDD = 1.0 / max(dot(dd, dd), 0.0001);
     vec2 id = floor(p / cell);
     vec2 f = p / cell - id;
     vec4 h0 = eval((id + 0.5) * cell);
@@ -341,7 +380,7 @@ void main() {
         }
     }
     if (mode < 1.5) {
-        float b = dithG(cg, gi, dd, invDD, bayer4(id));
+        float b = dithG(cg, bayer4(id));
         vec3 col;
         if (colour > 0.5 && b != 0.5) {
             vec3 g = clamp(floor(cg * 6.0 + vec3(b)) / 6.0, 0.0, 1.0);
@@ -356,7 +395,7 @@ void main() {
     }
     vec3 g = cg;
     if (distance(g, gp) > 0.04 && distance(g, gi) > 0.04) {
-        float b = dithG(cg, gi, dd, invDD, bayer4(id));
+        float b = dithG(cg, bayer4(id));
         if (b == 0.5) { float t = clamp(dot(g - gi, dd) * invDD, 0.0, 1.0); g = gi + dd * (floor(t * 4.0 + 0.5) / 4.0); }
         else g = clamp(floor(g * 4.0 + vec3(b)) / 4.0, 0.0, 1.0);
     }
@@ -375,7 +414,7 @@ void main() {
     if (marked(c.a)) { gl_FragColor = vec4(c.rgb + paper.rgb * (1.0 - c.a), 1.0); return; }
     if (isOne(c.a) && samePaper(c.rgb)) { gl_FragColor = vec4(paper.rgb, 1.0); return; }
     vec3 col = c.rgb + paper.rgb * (1.0 - c.a);
-    float d = clamp(1.0 - lumG(col) / max(lumG(paper.rgb), 0.001), 0.0, 1.0);
+    float d = clamp(1.0 - lumG(col) / max(lp, 0.001), 0.0, 1.0);
     if (d <= 0.03) { gl_FragColor = vec4(col, 1.0); return; }
     float n = tonerA(p);
     float k = mix(1.0, n, smoothstep(0.03, 0.4, d) * (0.75 + 0.25 * smoothstep(0.3, 0.7, d)));
@@ -388,13 +427,10 @@ void main() {
     vec4 c = eval(p);
     if (marked(c.a)) { gl_FragColor = vec4(c.rgb + paper.rgb * (1.0 - c.a), 1.0); return; }
     vec3 Y = vec3(0.299, 0.587, 0.114);
-    vec3 gp = toG(paper.rgb);
     vec2 cap = floor(p / 2.0);
     float grain = fract(sin(dot(cap, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    vec3 panelWhite = gp * 0.93 + vec3(0.012, 0.012, 0.02);
     if (isZero(c.a) || (isOne(c.a) && samePaper(c.rgb))) { gl_FragColor = vec4(toL(clamp(panelWhite + grain * 0.032, 0.0, 1.0)), 1.0); return; }
     vec3 col = c.rgb + paper.rgb * (1.0 - c.a);
-    float lp = dot(gp, Y);
     vec3 cg = toG(col);
     float d = clamp(1.0 - dot(cg, Y) / max(lp, 0.001), 0.0, 1.0);
     if (d > 0.03) {
@@ -406,14 +442,10 @@ void main() {
         col = floor(clamp(col, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
         cg = toG(col);
     }
-    vec3 gi = toG(ink.rgb);
-    float li = dot(gi, Y);
-    float t = clamp((dot(cg, Y) - li) / max(lp - li, 0.001), 0.0, 1.0);
-    vec3 dd = gp - gi;
-    float dt = clamp(dot(cg - gi, dd) / max(dot(dd, dd), 0.0001), 0.0, 1.0);
+    float t = clamp((dot(cg, Y) - li) * invSpan, 0.0, 1.0);
+    float dt = clamp(dot(cg - gi, dd) * invDD, 0.0, 1.0);
     float b = distance(cg, gi + dd * dt) < 0.06 ? 0.5 : bayer4(p);
     float q = clamp(floor(t * 15.0 + b) / 15.0, 0.0, 1.0);
-    vec3 panelInk = mix(gi, vec3(0.3), 0.35);
     vec3 res = mix(panelInk, panelWhite, q) + grain * (0.01 + 0.022 * q);
     gl_FragColor = vec4(toL(clamp(res, 0.0, 1.0)), 1.0);
 }

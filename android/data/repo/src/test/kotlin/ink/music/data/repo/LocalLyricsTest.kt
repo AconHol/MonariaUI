@@ -121,7 +121,7 @@ class LocalLyricsTest {
         documents.rows = { null }
         val again = DeviceMusic(context, SettingsStorage(context), scope)
         again.rescan()
-        assertEquals(one, (again.state.value as LocalState.Ready).tracks.single { it.id == one.id })
+        assertEquals(one, (withTimeout(10_000) { again.state.first { it is LocalState.Ready } } as LocalState.Ready).tracks.single { it.id == one.id })
         // gone with the folder
         music.lyricTrees.value.forEach { music.removeLyricTree(it) }
         names(music, setOf("Listed"))

@@ -72,6 +72,19 @@ class StoredSettingsTest {
         assertEquals(erosion, storageJson.decodeFromString<StoredSettings>(storageJson.encodeToString(StoredSettings(erosion))).model())
     }
 
+    @Test fun fullEffectsAreOffUntilTurnedOn() {
+        assertEquals(false, storageJson.decodeFromString<StoredSettings>("{}").model().fullEffects)
+        val on = AppSettings(fullEffects = true)
+        assertEquals(true, storageJson.decodeFromString<StoredSettings>(storageJson.encodeToString(StoredSettings(on))).model().fullEffects)
+    }
+
+    @Test fun sidePanelWidths() {
+        val old = storageJson.decodeFromString<StoredSettings>("{}").model()
+        assertEquals(1f, old.sidePanelTablet, 0f); assertEquals(1f, old.sidePanelLandscape, 0f)
+        val set = storageJson.decodeFromString<StoredSettings>(storageJson.encodeToString(StoredSettings(AppSettings(sidePanelTablet = 1.35f, sidePanelLandscape = 9f)))).model()
+        assertEquals(1.35f, set.sidePanelTablet, 0f); assertEquals(1.5f, set.sidePanelLandscape, 0f)
+    }
+
     @Test fun upNextShowsByDefaultAndPersists() {
         assertEquals(true, storageJson.decodeFromString<StoredSettings>("{}").model().showUpNext)
         val off = AppSettings().copy(showUpNext = false)

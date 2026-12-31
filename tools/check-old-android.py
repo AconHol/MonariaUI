@@ -5,7 +5,7 @@
 应用自己的方法里建新类的数组也查：listOf(a, b) 会先建一个 a 的类型的数组，里面全是 null 也一样崩溃（安卓 8、9 的字体）。
 这种要在同一个方法里、建数组之前先判断版本。
 另外检查源码里的 remember { if (runtimeShaders) … } 和 by lazy { if (runtimeShaders) … }：取出的值要转换成新系统的类型，
-值是 null 也会去找这个类，旧系统同样崩溃。版本判断要写在外面：if (runtimeShaders) remember { … } else null。
+值是 null 也会去找这个类，旧系统同样崩溃；里面换成别的条件（if (host != null) …）也一样。判断要写在外面：if (runtimeShaders) remember { … } else null。
 源码里也不直接用 BlendMode.Multiply 等安卓 10 才有的混合模式：Compose 在安卓 8、9 上会改成直接覆盖，要用 multiplyBlend。
 改法：初始化的用 by lazy，或放进只在新系统上才用到的 object（类名以 Api 或 Impl 加数字结尾，例如 Api33，本检查会跳过）。
 第三方库的初始化里自己判断了系统版本的也跳过。"""
@@ -68,7 +68,7 @@ for c, u in sorted(bad): print(f'{c} 初始化时用到 ' + '，'.join(f'{k.repl
 made = [(name(m.rpartition('.')[0]), sorted(u)) for m, u in arrays.items() if not m.endswith('.<clinit>')]
 for c, u in sorted(made): print(f'{c} 建了数组 ' + '，'.join(f'{k.replace("/", ".")}（API {v}）' for v, k in u), file=sys.stderr)
 root = pathlib.Path(__file__).resolve().parent.parent / 'android'
-inside = re.compile(r'\b(?:remember|lazy)(?:\([^{}]*\))?\s*\{\s*if \((?:runtimeShaders|[\w.]*SDK_INT)[^{}]*\)[^{}]*(?:\{[^{}]*RuntimeShader\(|RuntimeShader\()')
+inside = re.compile(r'\b(?:remember|lazy)(?:\([^{}]*\))?\s*\{\s*if \([^{}]*\)[^{}]*(?:\{[^{}]*RuntimeShader\(|RuntimeShader\()')
 newer = re.compile(r'\bBlendMode\.(?:Multiply|ColorDodge|ColorBurn|Hardlight|Softlight|Difference|Exclusion|Hue|Saturation|Color|Luminosity)\b')
 wrong = 0
 for f in sorted(root.glob('**/src/main/**/*.kt')):
@@ -77,6 +77,6 @@ for f in sorted(root.glob('**/src/main/**/*.kt')):
         if newer.search(line) and 'SDK_INT' not in line and 'android.graphics.BlendMode' not in line:
             wrong += 1; print(f'{f.relative_to(root)}:{n} 安卓 10 之前没有这种混合模式', file=sys.stderr)
     for m in inside.finditer(text):
-        wrong += 1; print(f'{f.relative_to(root)}:{text.count(chr(10), 0, m.start()) + 1} 版本判断写在了 remember 或 lazy 里面', file=sys.stderr)
+        wrong += 1; print(f'{f.relative_to(root)}:{text.count(chr(10), 0, m.start()) + 1} 条件写在了 remember 或 lazy 里面，取出的 null 在旧系统上会崩溃', file=sys.stderr)
 print(f'旧系统检查：{methods} 个方法，{len(bad) + len(made) + wrong} 处问题')
 sys.exit(bool(bad or made or wrong))

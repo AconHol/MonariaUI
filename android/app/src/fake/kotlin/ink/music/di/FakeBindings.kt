@@ -40,4 +40,6 @@ object FakeBindings {
     }
     @Provides fun comments(b: FakeBackend): CommentRepository = b.comments
     @Provides @Singleton fun updates(): AppUpdates = ink.music.core.testing.FakeUpdates()
+    @Provides fun record(b: FakeBackend): ListeningRecord = b.record
+    @Provides fun usb(b: FakeBackend): UsbExclusiveOutput = b.usb
 }

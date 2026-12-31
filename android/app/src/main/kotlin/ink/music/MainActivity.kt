@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var local: LocalLibrary
     @Inject lateinit var sources: AudioSources
     @Inject lateinit var updates: AppUpdates
+    @Inject lateinit var record: ink.music.core.contract.ListeningRecord
+    @Inject lateinit var usb: ink.music.core.contract.UsbExclusiveOutput
     
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLog.opening = true
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
 
         val backend = Backend(
             auth, user, discover, playlists, catalog, search, lyrics, playback, downloads, settings, comments,
-            local, sources, updates,
+            local, sources, updates, record, usb,
         )
         // desktop lyric window: follows the setting (and the overlay permission, checked again on resume)
         lifecycleScope.launch {
@@ -100,6 +102,9 @@ class MainActivity : ComponentActivity() {
         bars.isAppearanceLightStatusBars = true
         bars.isAppearanceLightNavigationBars = true
         bars.hide(WindowInsetsCompat.Type.statusBars())
+        // Before Android 11 (see onWindowFocusChanged) the system may forget it only after the window has the focus back
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 30) window.decorView.run { setOnSystemUiVisibilityChangeListener { if (it and android.view.View.SYSTEM_UI_FLAG_FULLSCREEN == 0) post { if (hasWindowFocus()) bars.hide(WindowInsetsCompat.Type.statusBars()) } } }
         // Remember the theme for the next launch: the splash keeps until it matches, and on Android 13+ the system
         // splash itself is drawn in that theme's colours.
         lifecycleScope.launch {

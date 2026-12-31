@@ -14,6 +14,48 @@ class Release(val version: String, val date: String, val zh: List<String>, val e
 
 /** Every release, newest first. Add an entry (and bump versionCode / versionName in app/build.gradle.kts) each update. */
 val CHANGELOG = listOf(
+    Release("0.30.0", "2026-12-31", listOf(
+        "新增听歌时长：在本机记录每次播放，可按周、月、年查看。电子纸以打孔纸卷、灰阶液晶以音序器、段码屏以电平表呈现，点按播放键可将其奏成旋律。",
+        "听歌时长列出听得最多的歌曲与歌手，不同来源的同一首歌合并统计，并可存成歌单。电子纸可打印听歌小票，灰阶液晶与段码屏可生成听歌报告，均可保存或分享。",
+        "听歌记录仅保存在本机，可在「设置 › 听歌记录」中关闭、导出、恢复或清空；单首歌曲的记录可在听歌时长页的歌曲菜单中删除。",
+        "新增支持 Android TV：可从电视桌面启动，并以遥控器操作。",
+        "新增 USB 独占输出：连接 USB 解码器后，由应用按歌曲的采样率直接输出，不经过系统混音，默认关闭。",
+        "新增扬声器播放优化：由应用以更高精度转换歌曲的采样率，默认开启。",
+        "音频设备断开时暂停现适用于蓝牙、USB 与 HDMI 等设备，不再仅限于耳机。",
+        "新增「与其他应用同时播放」设置，默认关闭。",
+        "桌面歌词可锁定位置；长按封面的操作可设为查看封面、保存图片或关闭。",
+        "歌单与本地音乐的排序改为图标按钮。",
+        "前奏与间奏的提示点改为在下一句开始前三秒依次亮起；上一句结束后稍作停留，再进入间奏。",
+        "「完整视觉效果」改为默认关闭，升级后如需使用，请在「效果设置 › 兼容性」中重新开启；同时优化其在 Android 10 至 12 设备上的性能。",
+        "歌曲文件部分损坏时，将跳过损坏处继续播放。",
+        "修复真实屏幕下文字与标题栏模糊、三键导航遮挡抽屉底部按键、Android 8 至 10 上状态栏偶尔重叠，以及本地歌曲显示无效的音质切换入口的问题。",
+    ), listOf(
+        "Added Listening time: every play is recorded on this device and can be viewed by week, month and year, drawn as a punched paper roll on E-ink, a step sequencer on Gray LCD and level meters on Segment LCD. Tap the play button to hear it as a melody.",
+        "Listening time lists the songs and artists heard most, counts the same song from different sources as one, and can save them as a playlist. E-ink prints a listening receipt, Gray LCD and Segment LCD show a report; each can be saved or shared.",
+        "The listening record stays on this device. It can be turned off, exported, restored or cleared under Settings › Listening record, and the record of a single song can be deleted from the song menu on the Listening time page.",
+        "Added support for Android TV: the app can be opened from the TV home screen and used with a remote control.",
+        "Added Exclusive USB output: with a USB DAC connected, the app sends songs to it at their own sample rate, bypassing the system mixer. Off by default.",
+        "Added Enhanced speaker playback: the app converts the sample rate of songs with higher precision. On by default.",
+        "Pause when an audio device disconnects now covers Bluetooth, USB, HDMI and other devices, not only headphones.",
+        "Added a Play alongside other apps setting, off by default.",
+        "Desktop lyrics can be locked in place. Pressing and holding the artwork can be set to view it, save it, or do nothing.",
+        "Sorting in playlists and local music now has an icon button.",
+        "The dots shown during intros and interludes now light up one by one over the last three seconds before the next line, and an interlude begins a moment after the previous line ends.",
+        "Full visual effects is now off by default. To keep using it after this update, turn it on again under Effects › Compatibility. It also runs more efficiently on Android 10 to 12.",
+        "When part of a song file is damaged, playback now skips the damaged part and continues.",
+        "Fixed blurred text and title bars in True screen, the three-button navigation bar covering buttons at the bottom of sheets, overlapping status bars at times on Android 8 to 10, and a quality switch without effect on local songs.",
+    )),
+    Release("0.29.0", "2026-12-27", listOf(
+        "Android 10 至 12 的设备现可呈现与 Android 13 及以上版本相同的视觉效果，包括墨迹过渡、歌词虚化、动画过渡、墨韵律动、封面粒子、无边框封面、封面切换（含 3D 沙盘）与真实屏幕，默认开启，可在「效果设置 › 兼容性 › 完整视觉效果」中关闭；图形驱动无法运行时，将自动改用简化效果。",
+        "平板与横屏模式下的播放侧栏宽度可调整：拖动侧栏边缘，或在「个性设置 › 播放侧栏宽度」中预览并调整。平板与横屏分别保存。",
+        "播放页显示封面时，当前歌词支持逐字显示，播放侧栏与段码屏的播放面板同样适用。",
+        "修复 Android 12 及更低版本的设备开启兼容渲染后，在段码屏切换真实屏幕时应用崩溃的问题。",
+    ), listOf(
+        "Devices on Android 10 to 12 now show the same visual effects as Android 13 and later: ink transitions, blurred lyrics, animated page changes, Ink pulse, Cover dust, borderless covers, cover changes (3D sandbox included) and True screen. This is on by default and can be turned off under Effects › Compatibility › Full visual effects; where the graphics driver cannot run them, the simpler effects are used instead.",
+        "The width of the now-playing side panel on tablets and in landscape can be adjusted: drag its edge, or set it with a preview under Personal › Now-playing panel width. Tablets and landscape are remembered separately.",
+        "The current lyric line on the cover page now fills word by word, as it does in the side panel and in the segment screen’s player panel.",
+        "Fixed the app crashing when True screen was switched on the segment screen with compatibility rendering turned on, on Android 12 and earlier.",
+    )),
     Release("0.28.8", "2026-12-27", listOf(
         "修复 Android 12 及更低版本的设备上，应用打开后立即崩溃的问题。",
         "新增启动失败页面：应用打开后随即崩溃时，将直接显示崩溃日志，可导出、复制或重新打开应用。",

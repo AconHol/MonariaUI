@@ -35,7 +35,10 @@ internal data class ResolvedAudio(
     val uri: String, val quality: Quality, val dataSource: DataSource.Factory,
     val key: String? = null, val trial: TrialWindow? = null, val lxSource: String? = null,
     val version: SongVersion? = null,
-)
+) {
+    /** The phone's own file (a local song, a download), not a stream. */
+    val file: Boolean get() = !uri.startsWith("http")
+}
 
 @Singleton
 @OptIn(UnstableApi::class)

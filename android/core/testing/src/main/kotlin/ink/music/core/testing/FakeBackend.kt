@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -23,6 +25,8 @@ class FakeBackend(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val latencyMs: Long = 120,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    /** What the listening record is made up of. */
+    private val heard: List<Track> = SampleData.tracks,
 ) {
     private suspend fun <T> ok(v: T): Outcome<T> { delay(latencyMs); return Outcome.Success(v) }
 
@@ -32,6 +36,17 @@ class FakeBackend(
     private val downloadsFlow = MutableStateFlow<List<DownloadItem>>(emptyList())
     private val recent = MutableStateFlow(listOf(12, 7, 5, 0).map { SampleData.tracks[it] })
 
+    val record: ink.music.core.contract.ListeningRecord by lazy { FakeListeningRecord(songs = heard) }
+    /** With the setting on, a DAC that has yet to be allowed. */
+    val usb = object : ink.music.core.contract.UsbExclusiveOutput {
+        private val allowed = MutableStateFlow(false)
+        override val state = combine(settingsFlow, allowed) { settings, yes ->
+            if (!settings.usbExclusive) ink.music.core.contract.UsbOutputState()
+            else if (!yes) ink.music.core.contract.UsbOutputState(ink.music.core.contract.UsbOutputState.Stage.NEEDS_PERMISSION, "USB DAC")
+            else ink.music.core.contract.UsbOutputState(ink.music.core.contract.UsbOutputState.Stage.ACTIVE, "USB DAC", 24, 96_000)
+        }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, ink.music.core.contract.UsbOutputState())
+        override fun askPermission() { allowed.value = settingsFlow.value.usbExclusive }
+    }
     val local: LocalLibrary = FakeLocalLibrary(latencyMs) { settingsFlow.value.localMinSec }
     private val fakeSources = FakeAudioSources(::settleCatalog)
     val sources: AudioSources = fakeSources
@@ -255,6 +270,8 @@ class FakeBackend(
     /** The source a song gets, as TrackResolver would go down the list: its name (null: a file here), and how good. */
     private suspend fun audio(track: Track): Pair<String?, Quality> {
         val chosen = settings.versions.remembered(track)?.source
+        // a song of the phone's own plays its file, as in the real backend
+        if (track.platform == Platform.LOCAL && chosen == null) return null to track.maxQuality
         val source = chosen ?: settings.versions.candidates(track).firstOrNull()?.source
         val script = sources.scripts.value.find { it.id == source }
         return if (source == Platform.LOCAL.name) source to Quality.STANDARD
@@ -333,7 +350,8 @@ class FakePlayback(private val clock: () -> Long, private val scope: CoroutineSc
         val t = s.value.current ?: return
         scope.launch {
             val (source, quality) = audio(t)
-            s.update { st -> if (st.current?.id == t.id) freeze(st).copy(quality = quality, lxSource = source) else st }
+            s.update { st -> if (st.current?.id == t.id) freeze(st).copy(quality = quality, lxSource = source,
+                fromFile = source == Platform.LOCAL.name || source == null && t.platform == Platform.LOCAL) else st }
         }
     }
 

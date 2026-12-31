@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.ImageShader
 import ink.music.ui.theme.InkStyle
+import ink.music.ui.theme.Cell
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.Canvas
@@ -82,6 +83,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import ink.music.core.contract.*
+import ink.music.core.model.CoverPress
 import ink.music.core.model.Outcome
 import ink.music.core.model.PlaybackState
 import ink.music.core.model.catalogKey
@@ -96,12 +98,18 @@ import ink.music.ui.theme.pictureRect
 import ink.music.ui.theme.morphPart
 import ink.music.ui.theme.multiplyBlend
 import ink.music.ui.theme.rememberMorphPart
+import ink.music.ui.theme.rememberPanelPlace
 import ink.music.ui.theme.grainFade
 import ink.music.ui.theme.LocalPageHidden
 import ink.music.ui.theme.InkFonts
 import ink.music.ui.theme.ScreenVisibility
 import ink.music.ui.theme.LocalPanelShade
 import ink.music.ui.theme.LocalPictureMarked
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.tappableElement
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.layout.boundsInWindow
@@ -124,7 +132,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.Alignment
-import ink.music.ui.theme.LocalSimGrid
+import ink.music.ui.theme.panelPlace
 import ink.music.ui.theme.simCell
 import ink.music.ui.theme.pixelIcon
 import kotlinx.coroutines.android.awaitFrame
@@ -145,6 +153,8 @@ data class Backend(
     val local: LocalLibrary,      // v16
     val sources: AudioSources,    // v16
     val updates: AppUpdates? = null,
+    val record: ink.music.core.contract.ListeningRecord = ink.music.core.contract.NoListeningRecord,
+    val usb: ink.music.core.contract.UsbExclusiveOutput = ink.music.core.contract.NoUsbExclusiveOutput,
 )
 
 val LocalBackend = staticCompositionLocalOf<Backend> { error("Backend not provided") }
@@ -218,11 +228,13 @@ fun SheetHost(visible: Boolean, onClose: () -> Unit, scrollable: Boolean = true,
             val pal = ink.palette
             Box(Modifier.heightIn(max = maxSheet).graphicsLayer { translationY = drag }
                 .nestedScroll(conn)
-                .clickable(interactionSource = null, indication = null) { }
+                .still()
                 .background(pal.bg)
                 .drawWithContent { drawContent(); drawRect(pal.fg, size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx())) }
-                .clipToBounds()) {
-                if (scrollable) Box(Modifier.verticalScroll(rememberScrollState())) { content() } else content()
+                .clipToBounds().then(if (LocalTv.current) Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp) else Modifier)
+                // above the navigation bar's three buttons; nothing for the gesture bar, which the content's own margin clears
+                .windowInsetsPadding(WindowInsets.tappableElement.only(WindowInsetsSides.Bottom))) {
+                Keys(visible, over = true) { if (scrollable) Box(Modifier.verticalScroll(rememberScrollState())) { content() } else content() }
             }
             LaunchedEffect(visible) { if (visible) drag = 0f }
         }
@@ -640,6 +652,7 @@ object Ic {
     const val user = "M12 4.5a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 1 0 0-7.6zM5 19.5c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5"
     const val play = "M8 5v14l11-7z"
     const val pause = "M7 5h3.6v14H7zM13.4 5H17v14h-3.4z"
+    const val stop = "M6.5 6.5h11v11h-11z"
     const val prev = "M6.5 5.5v13M18 5.5 9 12l9 6.5z"
     const val next = "M17.5 5.5v13M6 5.5l9 6.5-9 6.5z"
     const val queue = "M4 6.5h16M4 11.5h16M4 16.5h9M16 14v6l4.5-3z"
@@ -663,11 +676,20 @@ object Ic {
     const val radio = "M4.5 9h15v10.5h-15zM7.5 9l9-4.5M9 12.5a2 2 0 1 0 0 4 2 2 0 1 0 0-4zM14 13h3M14 16h3"
     const val cloud = "M7.5 18a3.8 3.8 0 0 1-.4-7.6 5.2 5.2 0 0 1 10-.4A4 4 0 0 1 17 18z"
     const val folder = "M3.5 6.5v11.5a1 1 0 0 0 1 1h15a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-7.8l-1.9-2.5H4.5a1 1 0 0 0-1 1zM10.8 16.6a1.6 1.6 0 1 1 0-.01M12.4 16.6v-5.4l3.1-.8"
+    /** A calendar's days, more ink in some: 听歌时长. */
+    const val grains = "M6 5.6a.6 .6 0 1 0 0 1.2.6 .6 0 1 0 0-1.2zM12 4.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM18 5.4a.8 .8 0 1 0 0 1.6.8 .8 0 1 0 0-1.6zM6 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 1 0 0-3.6zM12 11.4a.6 .6 0 1 0 0 1.2.6 .6 0 1 0 0-1.2zM18 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM6 17a.8 .8 0 1 0 0 1.6.8 .8 0 1 0 0-1.6zM12 15.9a1.9 1.9 0 1 0 0 3.8 1.9 1.9 0 1 0 0-3.8zM18 17.2a.6 .6 0 1 0 0 1.2.6 .6 0 1 0 0-1.2z"
     const val clock = "M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 1 0 0-15zM12 8v4.2l2.8 1.8"
     const val history = "M4.9 9.4a7.5 7.5 0 1 1-.3 4.4M4.6 5v4.5h4.5M12 8v4.2l2.8 1.8"   // a clock turned back
+    const val lock = "M6.5 11h11v8.5h-11zM8.5 11V8.3a3.5 3.5 0 0 1 7 0V11M12 14v2.5"
+    const val unlock = "M6.5 11h11v8.5h-11zM8.5 11V7.3a3.5 3.5 0 0 1 6.8-1.2"
     const val minus = "M5.5 12h13"
     const val plus = "M12 5.5v13M5.5 12h13"
     const val list = "M5 6.5h2M5 12h2M5 17.5h2M9.5 6.5h9.5M9.5 12h9.5M9.5 17.5h9.5"
+    const val sort = "M4 6.5h9.5M4 12h6.5M4 17.5h4M17 5.5v13M13.5 15l3.5 3.5 3.5-3.5"
+    /** The orders of a list: by title, by album, by year. */
+    const val letter = "M6 19 12 5l6 14M8.4 14h7.2"
+    const val disc = "M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 1 0 0-15zM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4z"
+    const val calendar = "M4.5 6.5h15v13h-15zM4.5 10.5h15M8.5 4v4M15.5 4v4"
     const val close = "M6.5 6.5l11 11M17.5 6.5l-11 11"
     const val trash = "M5 7h14M9.5 7V4.5h5V7M7 7l.9 12.5h8.2L17 7"
     const val share = "M12 4.5v10M8 8.5l4-4 4 4M5.5 13v6.5h13V13"
@@ -696,11 +718,13 @@ fun Icon(d: String, modifier: Modifier = Modifier, size: Dp = 20.dp, color: Colo
         // C / D: the icon on the screen's pixel grid, cell for cell like the pixel font (settings: 图标风格)
         val dens = LocalDensity.current
         val px = with(dens) { size.roundToPx() }
-        val k = LocalSimGrid.current?.cell ?: simCell()
-        val img = remember(d, style, weight, px, k, ink.cell) { pixelIcon(d, style != IcStyle.Line, style != IcStyle.Fill, weight, px, k, ink.cell) }
+        val place = rememberPanelPlace()
+        val k = place.grid?.cell ?: simCell()
+        val cell = if (place.grid == null) ink.cell else Cell.Solid   // the panel draws the seams (see PixelText)
+        val img = remember(d, style, weight, px, k, cell) { pixelIcon(d, style != IcStyle.Line, style != IcStyle.Fill, weight, px, k, cell) }
         val tint = remember(color) { ColorFilter.tint(color, androidx.compose.ui.graphics.BlendMode.SrcIn) }
-        Canvas(modifier.size(size)) {
-            drawImage(img, Offset(((this.size.width - img.width) / 2f).toInt().toFloat(), ((this.size.height - img.height) / 2f).toInt().toFloat()), colorFilter = tint)
+        Canvas(modifier.size(size).panelPlace(place)) {
+            drawImage(img, place.snap(((this.size.width - img.width) / 2f).toInt().toFloat(), ((this.size.height - img.height) / 2f).toInt().toFloat()), colorFilter = tint)
         }
         return
     }
@@ -736,10 +760,12 @@ private val NETEASE_PIC = Regex("^https://p\\d+\\.music\\.126\\.net/")
  *
  * [shape]: a round picture (an avatar) is cut round here, under its entrance: cut round from outside, the ink that
  * spreads past the picture's edge as it comes in was cut away with the corners, and it simply faded in.
+ *
+ * [plain]: in its own colours whatever the screen (查看封面).
  */
 @Composable
 fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boolean = false, shape: androidx.compose.ui.graphics.Shape? = null,
-          playing: Boolean = false) {
+          playing: Boolean = false, plain: Boolean = false) {
     val ink = LocalInk.current
     val px = with(LocalDensity.current) { size.roundToPx() }
     // [playing]: the song playing. Its picture is held ([PlayerArt]): it is simply there when its page comes back
@@ -816,7 +842,7 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
             } } finally { leaving = false; swapFrom = null }
         }
     }
-    val surface = ink.coverTint
+    val surface = ink.coverTint && !plain
     // a sample cover's new address: its change starts in an effect, after this frame has drawn; until then the old
     // one stays whole and the new one hidden (the new one flashed whole for a frame, then the change began)
     // (exactly when that effect will start a swap, which recomposes this; otherwise the old one would stay up for good)
@@ -829,7 +855,7 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
     // (not twice: inside a Refresh that marks its whole box already, a second mark would break the marker -> gray)
     // pictureRect: the 墨痕光团 glow leaves covers alone
     val cut = if (shape != null) Modifier.clip(shape) else Modifier
-    Box(modifier.size(size).then(position?.modifier ?: Modifier).pictureRect().morphPart(true, part).then(if (saveable) Modifier.saveOnLongPress(url) else Modifier).pictureMarker(ink.isA && !ink.inkOnImages && LocalMarkPictures.current && !LocalPictureMarked.current, shape) { leaving || swapFrom != null || rv() < 1f }) {
+    Box(modifier.size(size).then(position?.modifier ?: Modifier).pictureRect().morphPart(true, part).then(if (saveable) Modifier.coverLongPress(url) else Modifier).pictureMarker(ink.isA && !ink.inkOnImages && LocalMarkPictures.current && !LocalPictureMarked.current, shape) { leaving || swapFrom != null || rv() < 1f }) {
         // fake data's sample covers have no load: they make the same first entrance when they first appear
         if (url != null && url.startsWith("sample://") && android.os.Build.FINGERPRINT != "robolectric") LaunchedEffect(url) { arrived(null, false, url) }
         else if (art != null) LaunchedEffect(url, art) { arrived(null, true, art) }
@@ -948,6 +974,7 @@ internal fun paperGrainPixels(): IntArray = grainPixels ?: IntArray(PAPER_GRAIN_
 internal const val PAPER_GRAIN_N = 128
 private var grainPixels: IntArray? = null
 internal fun paperGrainBrush(): ShaderBrush = paperGrainBrushCache ?: ShaderBrush(ImageShader(paperGrain(), TileMode.Repeated, TileMode.Repeated)).also { paperGrainBrushCache = it }
+internal fun paperGrainBitmap(): android.graphics.Bitmap = paperGrain().asAndroidBitmap()
 /** The same fibres as a plain shader (for a runtime shader's input). */
 internal fun paperGrainShader(): android.graphics.Shader = ImageShader(paperGrain(), TileMode.Repeated, TileMode.Repeated)
 
@@ -1049,22 +1076,29 @@ private class SampleArtPainter(val c: List<Color>) : androidx.compose.ui.graphic
 
 
 /**
- * Long press saves the picture (full size) to the gallery, Pictures/Monaria. A short tap still reaches whatever the
- * picture sits in (open lyrics, open the album): only a press held past the long-press time is taken here.
+ * Long press on a cover: what 长按封面 in the settings says (save the picture to Pictures/Monaria, look at it, nothing).
+ * A short tap still reaches whatever the picture sits in (open lyrics, open the album): only a press held past the
+ * long-press time is taken here.
  */
-fun Modifier.saveOnLongPress(url: String?): Modifier = if (url == null) this else composed {
+fun Modifier.coverLongPress(url: String?): Modifier = if (url == null) this else composed {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    this.pointerInput(url) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            val held = try { withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }; false }
-                catch (_: androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException) { true }
-            if (held) {
-                scope.launch { saveImage(ctx, url) }
-                // swallow the rest of this press so the tap underneath does not fire too
-                do { val e = awaitPointerEvent(); e.changes.forEach { it.consume() } } while (e.changes.any { it.pressed })
-            }
+    val nav = LocalNav.current
+    val press = LocalBackend.current.settings.settings.collectAsStateWithLifecycle().value.coverPress
+    if (press == CoverPress.OFF) Modifier else Modifier.onLongPress(url, press) {
+        if (press == CoverPress.VIEW) nav.go(Route.CoverView(url)) else scope.launch { saveImage(ctx, url) }
+    }
+}
+
+/** A press held past the long-press time; the rest of it is swallowed, so the tap underneath does not fire too. */
+internal fun Modifier.onLongPress(vararg keys: Any?, act: () -> Unit): Modifier = pointerInput(*keys) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        val held = try { withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }; false }
+            catch (_: androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException) { true }
+        if (held) {
+            act()
+            do { val e = awaitPointerEvent(); e.changes.forEach { it.consume() } } while (e.changes.any { it.pressed })
         }
     }
 }

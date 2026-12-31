@@ -3,6 +3,7 @@ package ink.music.ui.theme
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.Modifier
@@ -11,6 +12,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -28,6 +30,8 @@ import kotlinx.coroutines.launch
  * finger as a dot screen, on C the key's LCD pixels switch on (inner frame + half-tone), on D its segment lights in the
  * accent colour. It appears at once on press (e-ink: no fade at all) and eases off on release,
  * so a tap is always acknowledged without a ripple, which none of these screens could draw.
+ *
+ * With a remote or a keyboard it also marks the key that is chosen ([FocusMark]); a finger never chooses one.
  */
 object InkPress : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode = PressNode(interactionSource)
@@ -50,8 +54,12 @@ internal class PressNode(private val source: InteractionSource) : Modifier.Node(
     val pressedAtMs get() = pressedAt
     override fun onGloballyPositioned(coordinates: androidx.compose.ui.layout.LayoutCoordinates) {
         if (coordinates.isAttached) bounds = coordinates.boundsInWindow()
+        mark?.moved(this)
     }
-    override fun onDetach() { Presses.nodes.remove(this) }
+    private var mark: FocusMark? = null
+    /** Where the key is right now, as much of it as shows. */
+    internal fun place(): androidx.compose.ui.geometry.Rect? = if (!isAttached) null else requireLayoutCoordinates().takeIf { it.isAttached }?.boundsInWindow()
+    override fun onDetach() { Presses.nodes.remove(this); mark?.off(this); mark = null }
     /**
      * Takes the mark off this key and returns it as a [PressGhost] that plays on by itself (a refresh is about to
      * freeze the screen: frozen in the picture, a half-faded press would hang there for the whole scan).
@@ -72,6 +80,8 @@ internal class PressNode(private val source: InteractionSource) : Modifier.Node(
             source.interactions.collect { i ->
                 val ink = currentValueOf(LocalInk)
                 when (i) {
+                    is FocusInteraction.Focus -> { mark = currentValueOf(LocalFocusMark); mark?.on(this@PressNode) }
+                    is FocusInteraction.Unfocus -> mark?.off(this@PressNode)
                     is PressInteraction.Press -> {
                         fade?.cancel(); spread?.cancel(); level = 1f; origin = i.pressPosition; pressedAt = android.os.SystemClock.uptimeMillis(); released = false
                         if (ink.instant) grow = 1f

@@ -103,10 +103,11 @@ object SampleData {
         credits = listOf("作词：示例", "作曲：示例"), isPureMusic = false,
     )
 
-    /** The same lyrics after a 6 s intro (every other sample track): the count-in shows before the first line. */
+    /** The same lyrics after a 6 s intro, with a 10 s interlude after the third line (every other sample track): both have a count-in. */
     val lyricsWithIntro: Lyrics = lyrics.copy(
-        lines = lyrics.lines.map { l -> l.copy(startMs = l.startMs + 6000, words = l.words?.map { it.copy(startMs = it.startMs + 6000) }) },
-        translation = lyrics.translation?.map { it.copy(startMs = it.startMs + 6000) },
+        lines = lyrics.lines.mapIndexed { i, l -> val by = later(i); l.copy(startMs = l.startMs + by, words = l.words?.map { it.copy(startMs = it.startMs + by) }) },
+        translation = lyrics.translation?.mapIndexed { i, l -> l.copy(startMs = l.startMs + later(i)) },
     )
+    private fun later(line: Int) = if (line < 3) 6_000L else 16_000L
 
 }

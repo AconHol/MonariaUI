@@ -60,7 +60,8 @@ fun rememberDeviceStatus(): DeviceStatus {
         val rx = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1); val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                if (level >= 0) battery = level * 100 / scale.coerceAtLeast(1)
+                // (a television says it has none, or reports an empty one)
+                battery = if (level >= 0 && i.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) level * 100 / scale.coerceAtLeast(1) else -1
                 val s = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                 val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
                 charging = s == BatteryManager.BATTERY_STATUS_CHARGING || (plugged && s == BatteryManager.BATTERY_STATUS_FULL)

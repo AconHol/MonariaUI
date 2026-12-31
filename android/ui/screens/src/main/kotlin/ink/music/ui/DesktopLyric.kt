@@ -59,19 +59,23 @@ import ink.music.ui.theme.MORPH_MS
 /**
  * The desktop lyric (settings: 桌面歌词): a small floating strip above other apps, in the current screen's style,
  * showing the line being sung (the count-in during an intro, the song name when there are no lyrics). Drag it
- * anywhere. A tap shows the size and playback controls. An outside touch or four seconds of inactivity dismisses them.
+ * anywhere, unless its place is locked. A tap shows the size, playback and lock controls. An outside touch or four seconds of inactivity dismisses them.
  *
  * [onWidth]: the width the window should have, in px. The window's width is set from here instead of wrapping its
  * content: a wrapping overlay window measures its content within its current width, so while a line changed and the
  * strip narrowed, the old line was squeezed into the shrinking window (re-wrapped, cut with "…") and the window
  * resized again, a visible twitch on every line.
+ *
+ * [onScreen]: the screen turned or changed its size.
  */
 @Composable
 fun DesktopLyricView(playback: PlaybackController, lyrics: LyricsRepository, settings: SettingsRepository,
                      onMove: (Int, Int) -> Unit, onClose: () -> Unit, onWidth: (Int) -> Unit = {},
-                     outsideTaps: Int = 0) {
+                     outsideTaps: Int = 0, onScreen: () -> Unit = {}) {
     val s by settings.settings.collectAsState()
     val st by playback.state.collectAsState()
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current
+    LaunchedEffect(screen.screenWidthDp, screen.screenHeightDp) { onScreen() }
     InkTheme(s) {
         // 墨迹随方位 in the strip's ink changes: the app's own screen holds the sensors only while it is in front, so
         // with the app in the background the strip kept the angle the phone had when the user left it. The overlay
@@ -94,14 +98,14 @@ fun DesktopLyricView(playback: PlaybackController, lyrics: LyricsRepository, set
             val l = ly
             when {
                 l == null || l.lines.isEmpty() -> "${t.name} · ${t.artistText}"
-                l.inIntro(pos.value) -> ""
+                l.resting(pos.value) -> ""
                 else -> l.lines.getOrNull(l.indexAt(pos.value))?.text?.ifBlank { "♪" } ?: ""
             }
         } }
         // the count-in on its own (no lyric, no translation; its steps light in place, while the dots and the lyric
         // change the screen's way: DesktopLyricStrip)
-        val introStep by remember(ly) { derivedStateOf { ly?.introStep(pos.value) } }
-        val tr by remember(ly) { derivedStateOf { ly?.takeIf { !it.inIntro(pos.value) }?.let { it.translationAt(it.indexAt(pos.value)) } } }
+        val introStep by remember(ly) { derivedStateOf { ly?.countInStep(pos.value) } }
+        val tr by remember(ly) { derivedStateOf { ly?.takeIf { !it.resting(pos.value) }?.let { it.translationAt(it.indexAt(pos.value)) } } }
         val scope = rememberCoroutineScope()
         var controls by remember { mutableStateOf(false) }
         var touched by remember { mutableStateOf(0L) }
@@ -119,16 +123,17 @@ fun DesktopLyricView(playback: PlaybackController, lyrics: LyricsRepository, set
             .pointerInput(Unit) { detectTapGestures { controls = false } },
             horizontalAlignment = Alignment.CenterHorizontally) {
             DesktopLyricStrip(line, s.desktopLyricStyle, null, introStep = introStep, translation = tr,
-                modifier = Modifier.pointerInput(Unit) { detectDragGestures { change, d ->
+                modifier = (if (s.desktopLyricsLocked) Modifier else Modifier.pointerInput(Unit) { detectDragGestures { change, d ->
                     change.consume()
                     onMove(d.x.toInt(), d.y.toInt())
-                } }.tap { controls = !controls; touched = System.nanoTime() })
+                } }).tap { controls = !controls; touched = System.nanoTime() })
             ScreenVisibility(controls) {
-                LyricControls(s.desktopLyricStyle, st.isPlaying, enabled = controls, onTouch = { touched = System.nanoTime() },
+                LyricControls(s.desktopLyricStyle, st.isPlaying, s.desktopLyricsLocked, enabled = controls, onTouch = { touched = System.nanoTime() },
                     onSize = { step -> scope.launch {
                         settings.update { it.copy(desktopLyricStyle = it.desktopLyricStyle.stepSize(step)) }
                     } },
-                    onPrev = { playback.previous() }, onToggle = { playback.toggle() }, onNext = { playback.next() }, onClose = onClose)
+                    onPrev = { playback.previous() }, onToggle = { playback.toggle() }, onNext = { playback.next() },
+                    onLock = { scope.launch { settings.update { it.copy(desktopLyricsLocked = !it.desktopLyricsLocked) } } }, onClose = onClose)
             }
         }
     }
@@ -151,8 +156,8 @@ internal fun DesktopLyricStyle.stepSize(step: Int) =
 
 @Composable
 private fun LyricControls(
-    style: DesktopLyricStyle, playing: Boolean, enabled: Boolean, onTouch: () -> Unit, onSize: (Int) -> Unit,
-    onPrev: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, onClose: () -> Unit,
+    style: DesktopLyricStyle, playing: Boolean, locked: Boolean, enabled: Boolean, onTouch: () -> Unit, onSize: (Int) -> Unit,
+    onPrev: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, onLock: () -> Unit, onClose: () -> Unit,
 ) {
     val ink = LocalInk.current
     val fg = if (style.followTheme) ink.palette.fg else Color(0xFFF2F1EC)
@@ -174,11 +179,12 @@ private fun LyricControls(
             }
             key(Ic.plus, fg, tx("放大歌词"), 16.dp) { onSize(1) }
         }
-        Box(Modifier.width(160.dp).height(1.dp).background(mu.copy(alpha = .5f)))
+        Box(Modifier.width(200.dp).height(1.dp).background(mu.copy(alpha = .5f)))
         Row(verticalAlignment = Alignment.CenterVertically) {
             key(Ic.prev, fg, tx("上一首"), 18.dp, onPrev)
             Refresh(playing) { p -> key(if (p) Ic.pause else Ic.play, fg, if (p) tx("暂停") else tx("播放"), 20.dp, onToggle) }
             key(Ic.next, fg, tx("下一首"), 18.dp, onNext)
+            Refresh(locked) { l -> key(if (l) Ic.lock else Ic.unlock, fg, if (l) tx("解除锁定") else tx("锁定位置"), 18.dp, onLock) }
             key(Ic.close, mu, tx("关闭"), 14.dp, onClose)
         }
     }

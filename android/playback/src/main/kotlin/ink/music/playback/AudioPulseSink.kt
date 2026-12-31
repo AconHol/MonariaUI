@@ -14,6 +14,8 @@ import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import ink.music.core.model.AudioPulse
 import ink.music.playback.codec.LosslessRenderer
+import ink.music.playback.usb.RoutedAudioSink
+import ink.music.playback.usb.UsbOutput
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
@@ -37,7 +39,10 @@ internal object AudioPulseSink : TeeAudioProcessor.AudioBufferSink {
         AudioPulse.reset()
     }
 
-    override fun handleBuffer(buffer: ByteBuffer) {
+    override fun handleBuffer(buffer: ByteBuffer) = handle(buffer, AHEAD_NS)
+
+    /** [aheadNs]: how long the output holds it before it is heard. */
+    fun handle(buffer: ByteBuffer, aheadNs: Long) {
         if (!AudioPulse.wanted) return
         val b = buffer.duplicate().order(ByteOrder.nativeOrder())
         val bytes = when (encoding) { C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_FLOAT -> 4; else -> return }
@@ -65,16 +70,22 @@ internal object AudioPulseSink : TeeAudioProcessor.AudioBufferSink {
         val n = (frames + step - 1) / step
         val rms = sqrt(sum / n).toFloat()
         val bass = sqrt(lowSum / n).toFloat()
-        AudioPulse.feed((rms * 2.2f).coerceIn(0f, 1f), (bass * 3f).coerceIn(0f, 1f), frames * 1_000_000_000L / rate, AHEAD_NS, System.nanoTime())
+        AudioPulse.feed((rms * 2.2f).coerceIn(0f, 1f), (bass * 3f).coerceIn(0f, 1f), frames * 1_000_000_000L / rate, aheadNs, System.nanoTime())
     }
 }
 
-/** The default renderers, with [AudioPulseSink] tapped into the audio chain, and one in front for APE and ALAC. */
+/**
+ * The default renderers, with [AudioPulseSink] tapped into the audio chain, and one in front for APE and ALAC. [usb]: the
+ * other way out, for a DAC of its own. [rate]: see [MixerRate].
+ */
 @OptIn(UnstableApi::class)
-internal class PulseRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
-    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-        DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput).setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf(TeeAudioProcessor(AudioPulseSink))).build()
+internal class PulseRenderersFactory(context: Context, private val usb: UsbOutput, private val rate: (Int) -> Int) : DefaultRenderersFactory(context) {
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
+        val shared = DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput).setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .setAudioProcessors(arrayOf(MixerRate(rate), TeeAudioProcessor(AudioPulseSink))).build()
+        fun own(float: Boolean) = DefaultAudioSink.Builder(context).setEnableFloatOutput(float).setAudioOutputProvider(usb).build()
+        return RoutedAudioSink(shared, own(float = true), own(float = false), usb)
+    }
 
     override fun buildAudioRenderers(context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
         audioSink: AudioSink, eventHandler: Handler, eventListener: AudioRendererEventListener, out: ArrayList<Renderer>) {

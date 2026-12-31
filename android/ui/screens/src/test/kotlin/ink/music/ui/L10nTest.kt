@@ -9,7 +9,7 @@ class L10nTest {
     @Test fun everyStringHasEnglish() {
         val dir = File("src/main/kotlin/ink/music/ui")
         val keys = dir.listFiles { f -> f.extension == "kt" && f.name !in listOf("L10n.kt", "L10nLocal.kt") }!!.flatMap { f ->
-            Regex("""\btxf?\("((?:[^"\\]|\\.)*)"""").findAll(f.readText()).map { it.groupValues[1] }.toList()
+            Regex("""\btxf?\("((?:[^"\\]|\\.)*)"""").findAll(f.readText()).map { it.groupValues[1].replace("\\$", "$") }.toList()
         }.toSet()
         val missing = keys.filter { it !in EN && it !in EN_LOCAL }
         assertTrue("missing English for: $missing", missing.isEmpty())

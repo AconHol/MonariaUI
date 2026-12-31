@@ -3,6 +3,8 @@
 # 用法 bash tools/old-android.sh start [API 级别，默认 29，即安卓 10] | stop | crashes
 # 首次使用先下载镜像（约 3 GB）：sdkmanager 'system-images;android-29;default;x86_64'
 # 有 /dev/kvm 权限时约半分钟启动；没有时用软件模拟，启动约两分钟，应用首次打开约一分半。占约 3 GB 内存，不要与构建同时运行。
+# 安卓 10 上 screencap 偶尔得到全黑的图，同时 log.txt 多一行 “openColorBuffer … not found”：模拟器太慢，丢了截图自己的缓冲，
+# 屏幕上的画面是好的。再截一次，或用 `adb emu screenrecord screenshot 目录` 从主机侧截图。
 set -euo pipefail
 sdk=${ANDROID_HOME:-$HOME/Android/sdk}
 export ANDROID_AVD_HOME=$HOME/.cache/ink-music-avd

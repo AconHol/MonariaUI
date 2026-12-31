@@ -6,6 +6,9 @@ Monaria
 歌词格式按公开说明独立实现：SPL（https://moriafly.com/standards/spl.html）、Lyricify（https://docs.lyricify.app/zh-hant/lyrics/guide）、
 LRCLIB Lyricsfile（https://github.com/tranxuanthang/lrcget）。
 
-APE 与 ALAC 解码：android/playback/src/main/cpp/qiny 取自 Evilgodxu/Qiny，MIT，Copyright (c) 2026 Evilgodxu (江寒)，
+APE 与 ALAC 解码、USB 独占输出：android/playback/src/main/cpp/qiny 取自 Evilgodxu/Qiny，MIT，Copyright (c) 2026 Evilgodxu (江寒)，
 https://github.com/Evilgodxu/Qiny 。已修改：APE 边读边解、旧版 24 位文件、5.1 等声道的顺序、损坏数据的检查。
+USB 独占输出的传输代码（UsbIsoStream）和 android/playback/src/main/kotlin/ink/music/playback/usb/qiny 也取自该项目，
+已修改：音量渐变与抖动、清空与暂停的处理、描述符与采样率的选择、设备的打开与归还。
+扬声器播放优化（应用内转换采样率）的做法也来自该项目，代码是重新写的。
 许可全文见 android/playback/src/main/assets/licenses/Qiny.txt，随安装包分发。

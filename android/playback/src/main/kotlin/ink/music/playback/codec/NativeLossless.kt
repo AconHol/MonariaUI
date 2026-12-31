@@ -77,7 +77,7 @@ internal class AlacHeader(val frameLength: Int, val bits: Int, val pb: Int, val 
             val out = AlacHeader(b.getInt(0), byte(5), byte(6), byte(7), byte(8), byte(9), b.getInt(20))
             return out.takeIf {
                 byte(4) == 0 && it.channels in 1..8 && it.frameLength in 1..(1 shl 20) / it.channels && it.bits in setOf(16, 20, 24, 32) &&
-                    it.kb in 1..31 && it.rate > 0
+                    it.kb in 1..31 && it.rate in 1..768_000
             }
         }
     }

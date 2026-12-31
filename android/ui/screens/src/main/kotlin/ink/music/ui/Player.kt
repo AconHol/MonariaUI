@@ -1,6 +1,12 @@
 package ink.music.ui
 
+import ink.music.ui.theme.AgslInputs
+import ink.music.ui.theme.ShaderInputs
+import ink.music.ui.theme.glEffects
+import ink.music.ui.theme.rememberGlLayer
 import ink.music.ui.theme.runtimeShaders
+import ink.music.ui.theme.warmGl
+import ink.music.ui.theme.wholeBox
 import ink.music.ui.theme.CoverDust
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.semantics.contentDescription
@@ -101,33 +107,37 @@ private fun NoLyrics(ly: Lyrics?, modifier: Modifier) {
 
 fun Lyrics.indexAt(ms: Long): Int = lines.indexOfLast { it.startMs <= ms }.coerceAtLeast(0)
 
-/** Before the first line starts (the intro): no line is lit yet, a three-dot count-in shows instead. */
-fun Lyrics.inIntro(ms: Long): Boolean = lines.isNotEmpty() && ms < lines[0].startMs
-fun Lyrics.introProgress(ms: Long): Float = if (lines.isEmpty()) 1f else (ms.toFloat() / lines[0].startMs.coerceAtLeast(1)).coerceIn(0f, 1f)
-/** The count-in as text, for places that show one line: ● ○ ○ -> ● ● ● as the intro goes. */
-fun introText(p: Float): String { val n = (p * 3f).toInt().coerceIn(0, 2); return (0..2).joinToString("  ") { if (it <= n) "●" else "○" } }
+/**
+ * Before the first line, or in an interlude ([ink.music.core.model.LyricRest]): no line is lit, a three-dot count-in
+ * shows instead.
+ */
+fun Lyrics.resting(ms: Long): Boolean = restAt(ms) != null
+/** The count-in as text, for places that show one line: ○ ○ ○ -> ● ● ● over the last three seconds. */
+fun countInText(step: Int): String = (0..2).joinToString("  ") { if (it < step) "●" else "○" }
 
-/** The count-in step: 0, 1, 2 as the intro plays (one more dot lit each), or null outside the intro. */
-fun Lyrics.introStep(ms: Long): Int? = if (inIntro(ms)) (introProgress(ms) * 3f).toInt().coerceIn(0, 2) else null
+/** The count-in step: how many dots are lit (0 to 3), or null while a line is sung. */
+fun Lyrics.countInStep(ms: Long): Int? = restAt(ms)?.step(ms)
 
 /**
- * The intro count-in on its own, apart from the lyric display: while it runs nothing else shows (no line, no
- * translation); null as soon as the first line starts. Only the step is state, so nothing redraws in between.
+ * The count-in on its own, apart from the lyric display: while it runs nothing else shows (no line, no
+ * translation); null as soon as the line it counts in starts. Only the step is state, so nothing redraws in between.
  */
 @Composable
 fun rememberIntroStep(st: PlaybackState): Int? {
     val ly = rememberLyrics(st.current) ?: return null
     val posS = rememberPosition(st)
-    val step by remember(ly) { derivedStateOf { ly.introStep(posS.value) } }
+    val step by remember(ly) { derivedStateOf { ly.countInStep(posS.value) } }
     return step
 }
 
 /** The count-in as a Refresh value: one content key for all its steps (a step lights in place, no change). */
 internal data class CountIn(val step: Int)
 internal fun countInKey(v: Any?): Any? = if (v is CountIn) CountIn::class else v
+/** The same for the line under the cover and its translation. */
+private fun coverLineKey(v: Any?): Any? = if (v is Pair<*, *>) (v.first as LyricLine?).changeKey() to v.second else countInKey(v)
 
 /**
- * The count-in drawn: three dots, lit one after another. A dot switches on in one go (no fade, no refresh effect).
+ * The count-in drawn: three dots, the first [step] of them lit. A dot switches on in one go (no fade, no refresh effect).
  * The dots and the lyric that takes their place change the screen's way, like any other change (v0.23.1, the user's
  * call: the switch used to be instant): callers show them through one Refresh keyed by [CountIn], whose step updates
  * in place.
@@ -138,7 +148,7 @@ fun IntroDots(step: Int, modifier: Modifier = Modifier, color: Color? = null, do
     Canvas(modifier.size(dot * 7.7f, dot * 2).live()) {
         val d = dot.toPx(); val gap = (size.width - 3 * d) / 2
         for (i in 0..2) {
-            val c = (color ?: if (ink.isD) ink.accent else p.fg).copy(alpha = if (i <= step) 1f else .22f)
+            val c = (color ?: if (ink.isD) ink.accent else p.fg).copy(alpha = if (i < step) 1f else .22f)
             val o = Offset(i * (d + gap), (size.height - d) / 2)
             if (ink.isA) drawCircle(c, d / 2, Offset(o.x + d / 2, o.y + d / 2)) else drawRect(c, o, Size(d, d))
         }
@@ -196,14 +206,81 @@ fun LyricLine.progress(ms: Long): Float {
     return if (all == 0) 1f else (sung / all).coerceIn(0f, 1f)
 }
 
+/** The line being sung, or null without lyrics and during the intro or an interlude (the count-in shows by itself: rememberIntroStep / IntroDots). */
 @Composable
-fun currentLyric(st: PlaybackState): String? {
+fun currentLine(st: PlaybackState): LyricLine? {
     val ly = rememberLyrics(st.current) ?: return null
     val posS = rememberPosition(st)
-    val intro by remember(ly) { derivedStateOf { ly.inIntro(posS.value) } }
+    val intro by remember(ly) { derivedStateOf { ly.resting(posS.value) } }
     val i by remember(ly) { derivedStateOf { ly.indexAt(posS.value) } }
-    if (intro) return null      // the count-in is shown by itself (rememberIntroStep / IntroDots)
-    return ly.lines.getOrNull(i)?.text
+    if (intro) return null
+    return ly.lines.getOrNull(i)
+}
+
+/** This line is followed word by word: it has the words' own times, and 逐字 is on. */
+val LyricLine.followed: Boolean get() = !words.isNullOrEmpty() && LyricPrefs.wordByWord
+
+/** What a lyric line counts as in a change of lines: a followed one is its own even when the words repeat (its fill starts over). */
+internal fun LyricLine?.changeKey(): Any? = if (this?.followed == true) startMs to text else this?.text
+
+/**
+ * How much of a followed [line] is sung. Before its start (another song, a jump back) it is on its way out, and leaves
+ * as it was: turning unsung at once would show while it goes.
+ */
+@Composable
+private fun rememberSung(line: LyricLine, pos: State<Long>): State<Float> = remember(line, pos) {
+    var was = 0f
+    derivedStateOf { val t = pos.value; if (t >= line.startMs) was = line.progress(t); was }
+}
+
+/**
+ * The current lyric on a page that shows the cover (the player, the wide panel, D's faceplate): sung characters fill in
+ * as on the lyric page. A line without the words' times shows whole, as it always did.
+ */
+@Composable
+internal fun SungLine(line: LyricLine?, pos: State<Long>, size: androidx.compose.ui.unit.TextUnit, modifier: Modifier = Modifier,
+                      weight: FontWeight = FontWeight.Medium, maxLines: Int = 2, align: TextAlign = TextAlign.Center) {
+    val ink = LocalInk.current; val p = ink.palette
+    if (line == null || !line.followed) { Txt(line?.text ?: "", size, weight = weight, family = ink.headFont, modifier = modifier, maxLines = maxLines, align = align); return }
+    val n = line.text.length.coerceAtLeast(1)
+    // C and an e-ink panel go by whole characters; A soaks each one in, D lights it column by column
+    val steps = if (ink.isC || ink.eink) n else n * 16
+    val done = rememberSung(line, pos)
+    val sung = remember(done, steps) { derivedStateOf { (done.value * steps).toInt() / steps.toFloat() } }
+    SungText(line.text, ts(size, weight, ink.headFont).copy(textAlign = align), if (ink.isA) modifier else modifier.graphicsLayer(),
+        color = when { ink.isA -> p.mu; ink.isC -> p.fg; else -> p.fg.copy(alpha = .5f) },
+        sungColor = if (ink.isC) p.bg else p.fg, sungBlock = if (ink.isC) p.fg else null, maxLines = maxLines) { sung.value }
+}
+
+/**
+ * One line of a followed lyric that is longer than its space: it moves along with the singing, the sung end kept in
+ * view (the marquee goes by time and could show the words before or after). Its ends fade into the panel.
+ */
+@Composable
+internal fun Modifier.followSung(line: LyricLine, pos: State<Long>): Modifier {
+    if (LocalInk.current.instant) return this      // wraps instead (lyricLines)
+    var outer by remember { mutableIntStateOf(0) }; var inner by remember { mutableIntStateOf(0) }
+    val over = inner > outer + 1
+    val done = rememberSung(line, pos)
+    val target by remember(done) { derivedStateOf {
+        if (inner <= outer + 1) 0f else (inner * (done.value * 100).toInt() / 100f - outer * .45f).coerceIn(0f, (inner - outer).toFloat())
+    } }
+    val x = androidx.compose.animation.core.animateFloatAsState(target,
+        androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessLow, visibilityThreshold = .5f), label = "follow")
+    return this.onSizeChanged { outer = it.width }.then(if (over) Modifier.live() else Modifier)
+        .then(if (over) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            val f = 18.dp.toPx().coerceAtMost(size.width / 3f)
+            val left = (x.value / f).coerceIn(0f, 1f); val right = ((inner - outer - x.value) / f).coerceIn(0f, 1f)
+            drawRect(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 1f - left), 1f to Color.Black, startX = 0f, endX = f), size = Size(f, size.height), blendMode = BlendMode.DstIn)
+            drawRect(Brush.horizontalGradient(0f to Color.Black, 1f to Color.Black.copy(alpha = 1f - right), startX = size.width - f, endX = size.width),
+                topLeft = Offset(size.width - f, 0f), size = Size(f, size.height), blendMode = BlendMode.DstIn)
+        } else Modifier)
+        .layout { m, c ->
+            val child = m.measure(c.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity))
+            layout(child.width.coerceIn(c.minWidth, c.maxWidth), child.height) { child.placeWithLayer(0, 0) { translationX = -x.value } }
+        }
+        .onSizeChanged { inner = it.width }
 }
 
 /** The translated current line, when translations are on. */
@@ -213,8 +290,8 @@ fun currentTranslation(st: PlaybackState): String? {
     val ly = rememberLyrics(st.current) ?: return null
     val posS = rememberPosition(st)
     val i by remember(ly) { derivedStateOf { ly.indexAt(posS.value) } }
-    // during the intro only the count-in shows: no translation of a line nobody is singing yet
-    val intro by remember(ly) { derivedStateOf { ly.inIntro(posS.value) } }
+    // during the intro (or an interlude) only the count-in shows: no translation of a line nobody is singing
+    val intro by remember(ly) { derivedStateOf { ly.resting(posS.value) } }
     if (intro) return null
     return ly.translationAt(i)
 }
@@ -281,7 +358,7 @@ internal fun PlayerCoverA(
     if (size <= 0.dp) return
     val s by LocalBackend.current.settings.settings.collectAsStateWithLifecycle()
     val url = t.album.coverUrl
-    val save = if (framed) Modifier.saveOnLongPress(url) else Modifier
+    val save = Modifier.coverLongPress(url)
     val crumble = s.crumbleCovers(borderless)
     if (borderless && s.coverDustErosion) {
         ErosionFallCover(url, size, playing, s.coverDust, s.coverDustLevel, modifier.then(save), fallSpace = fallSpace)
@@ -299,7 +376,7 @@ internal fun PlayerCoverA(
         Box(if (framed) modifier.border(1.dp, p.fg).padding(4.dp) else modifier) {
             if (crumble) BorderlessPlayerCover(url, size, playing, particles = false, strength = 0f, modifier = save,
                 fallSpace = fallSpace, hard = true, sand = s.coverSand3d)
-            else Refresh(rememberArtTrack(t, size), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, size, saveable = framed, playing = true) }
+            else Refresh(rememberArtTrack(t, size), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, size, saveable = true, playing = true) }
         }
     }
 }
@@ -343,18 +420,19 @@ fun PlayerPage(nav: Nav) {
         }
         ProgressBar(st, Modifier.padding(horizontal = 26.dp).padding(top = 12.dp), showSleep = true)
         Controls(st, nav, Modifier.padding(horizontal = 18.dp).padding(top = 6.dp))
-        val cur = currentLyric(st)
+        val cur = currentLine(st)
         val curTr = currentTranslation(st)
         val introStep = rememberIntroStep(st)
+        val posS = rememberPosition(st)
         Box(Modifier.fillMaxWidth().height(70.dp).padding(top = 8.dp).tap { nav.go(Route.Lyrics) }, contentAlignment = Alignment.TopCenter) {
             // the count-in and the line that follows it change the screen's way (the dots light in place); the dots
             // bigger here too, and centred in the lyric's box (they sat at its top edge, small)
-            Refresh<Any>(if (introStep != null) CountIn(introStep) else (cur to curTr), Modifier.fillMaxWidth(), contentKey = ::countInKey) { v ->
+            Refresh<Any>(if (introStep != null) CountIn(introStep) else (cur to curTr), Modifier.fillMaxWidth(), contentKey = ::coverLineKey) { v ->
                 if (v is CountIn) Box(Modifier.fillMaxWidth().height(62.dp), contentAlignment = Alignment.Center) { IntroDots(v.step, dot = 10.dp) }
                 else {
-                    @Suppress("UNCHECKED_CAST") val (l, tr) = v as Pair<String?, String?>
+                    @Suppress("UNCHECKED_CAST") val (l, tr) = v as Pair<LyricLine?, String?>
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Txt(l ?: "", 14.sp, weight = FontWeight.Medium, family = ink.headFont, modifier = Modifier.padding(horizontal = 26.dp), maxLines = 2, align = TextAlign.Center)
+                        SungLine(l, posS, 14.sp, Modifier.padding(horizontal = 26.dp))
                         tr?.let { Txt(it, 11.sp, color = p.mu, family = ink.headFont, modifier = Modifier.padding(horizontal = 26.dp).lyricScroll(), maxLines = 1) }
                     }
                 }
@@ -386,7 +464,7 @@ fun ProgressBar(st: PlaybackState, modifier: Modifier = Modifier, showSleep: Boo
     // buffering: playing still, and a band of ink runs along the bar while the stream catches up
     val sweep = rememberBufferSweep(st.isBuffering && st.isPlaying)
     Column(modifier) {
-        Canvas(Modifier.fillMaxWidth().height(28.dp).live().seekable(drag, st.durationMs) { b.playback.seekTo(it) }.graphicsLayer()) {
+        Canvas(Modifier.fillMaxWidth().height(28.dp).live().seekable(drag, st.durationMs) { b.playback.seekTo(it) }.seekKeys(b.playback, st) { posS.value }.graphicsLayer()) {
             val f = drag.value ?: frac.value; val y = size.height / 2
             val buf = (st.bufferedMs.toFloat() / st.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
             if (ink.isC) {
@@ -419,8 +497,9 @@ fun ProgressBar(st: PlaybackState, modifier: Modifier = Modifier, showSleep: Boo
                 if (st.isBuffering && st.isPlaying) BufferingNote(st)
                 else st.quality?.let { q ->
                     val nav = LocalNav.current
-                    // tap to choose the quality; the touch area is bigger than the little badge
-                    Box(Modifier.tap { nav.sheetQuality = true }.padding(horizontal = 8.dp, vertical = 4.dp)) { Box(Modifier.border(1.dp, p.mu).padding(horizontal = 3.dp)) { Txt(qualityName(q), 9.sp, color = p.mu) } }
+                    // tap to choose the quality (nothing to choose for a song playing its own file); the touch area is
+                    // bigger than the little badge
+                    Box((if (st.canChooseQuality) Modifier.tap { nav.sheetQuality = true } else Modifier).padding(horizontal = 8.dp, vertical = 4.dp)) { Box(Modifier.border(1.dp, p.mu).padding(horizontal = 3.dp)) { Txt(qualityName(q), 9.sp, color = p.mu) } }
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -442,7 +521,8 @@ fun Controls(st: PlaybackState, nav: Nav, modifier: Modifier = Modifier, compact
             big -> Modifier.size(if (compact) 48.dp else 62.dp).background(p.fg)
             else -> Modifier.size(46.dp)
         }
-        Box(if (onLong != null) shape.tapHold(onClick, onLong) else shape.tap(onClick), contentAlignment = Alignment.Center) {
+        val m = if (big) shape.then(KeyPlace(begins = true)) else shape
+        Box(if (onLong != null) m.tapHold(onClick, onLong) else m.tap(onClick), contentAlignment = Alignment.Center) {
             val c = if (big && !ink.isD) p.bg else if (muted) p.mu else p.fg
             // only the symbol changes (play / pause, repeat mode): the key itself stays put, the icon blurs across
             Refresh(icon) { Icon(it, size = if (big) 26.dp else 22.dp, color = c, style = if (fill) IcStyle.LineFill else IcStyle.Line) }
@@ -480,6 +560,7 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
     val ly = rememberLyrics(t)
     val posS = rememberPosition(st)
     val idx by remember(ly) { derivedStateOf { ly?.indexAt(posS.value) ?: 0 } }
+    if (glEffects) LaunchedEffect(Unit) { warmGl(DITHER) }
     if (runtimeShaders && !ink.instant && ly?.lines?.isNotEmpty() == true) {
         val effects = rememberLyricDither(p.fg, p.mu)
         LaunchedEffect(effects) {
@@ -519,7 +600,7 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
             val style = ts(size, FontWeight.Bold, InkFonts.serif).copy(lineHeight = size * 1.36f, lineBreak = androidx.compose.ui.text.style.LineBreak.Heading)
             // one blur modifier for both branches, so a line keeps its animation when it becomes (or stops being) current
             // a long press shares from this line (歌词分享)
-            val m = Modifier.padding(start = if (strip) 2.dp else 26.dp, end = 26.dp).tapHold({ b.playback.seekTo(line.startMs) }, { nav.lyricShare = LyricShareReq(t, i) })
+            val m = Modifier.padding(start = if (strip) 2.dp else 26.dp, end = 26.dp).fingerOnly().tapHold({ b.playback.seekTo(line.startMs) }, { nav.lyricShare = LyricShareReq(t, i) })
             // emphasis eases in and out with the glide (it used to switch at once): e 1 = the current line's colours
             val e by androidx.compose.animation.core.animateFloatAsState(if (d == 0) 1f else 0f,
                 if (ink.instant) androidx.compose.animation.core.snap() else tween(600, easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "emph")
@@ -545,18 +626,7 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
                 drawContent()
                 val l = layout ?: return@drawWithContent
                 if (e <= 0f) return@drawWithContent
-                val done = prog.value * line.text.length
-                val full = done.toInt().coerceAtMost(line.text.length); val part = done - full
-                if (full > 0) for (ln in 0 until l.lineCount) {
-                    val a = l.getLineStart(ln); val z = minOf(l.getLineEnd(ln, visibleEnd = true), full)
-                    if (z <= a) break
-                    val r0 = l.getBoundingBox(a); val r1 = l.getBoundingBox(z - 1)
-                    clipRect(minOf(r0.left, r1.left), l.getLineTop(ln), maxOf(r0.right, r1.right), l.getLineBottom(ln)) { drawText(l, sung) }
-                }
-                if (part > 0f && full < line.text.length) {
-                    val r = l.getBoundingBox(full); val ln = l.getLineForOffset(full)
-                    clipRect(r.left, l.getLineTop(ln), r.right, l.getLineBottom(ln)) { drawText(l, sung.copy(alpha = sung.alpha * part)) }
-                }
+                drawSung(l, line.text.length, prog.value, sung)
             }, style.copy(color = unsung), onTextLayout = { layout = it })
             under?.let { tr ->
                 InkText(tr, ts(if (strip) 13.sp else if (wide) 17.sp else 14.sp, FontWeight.Medium, InkFonts.serif), Modifier.padding(start = if (strip) 2.dp else 26.dp, end = 26.dp).padding(top = 4.dp), color = p.mu)
@@ -567,7 +637,7 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
             val frac = rememberFraction(posS, st.durationMs)
             val drag = remember { mutableStateOf<Float?>(null) }
             val sweep = rememberBufferSweep(st.isBuffering && st.isPlaying)
-            Canvas(Modifier.fillMaxWidth().height(24.dp).live().seekable(drag, st.durationMs) { b.playback.seekTo(it) }.graphicsLayer()) {
+            Canvas(Modifier.fillMaxWidth().height(24.dp).live().seekable(drag, st.durationMs) { b.playback.seekTo(it) }.seekKeys(b.playback, st) { posS.value }.graphicsLayer()) {
                 val y = size.height / 2; val f = drag.value ?: frac.value
                 val buf = (st.bufferedMs.toFloat() / st.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
                 drawRect(p.ln, Offset(0f, y - 1.dp.toPx()), Size(size.width, 2.dp.toPx())); drawRect(p.mu2, Offset(0f, y - 1.dp.toPx()), Size(size.width * buf, 2.dp.toPx()))
@@ -617,15 +687,23 @@ fun LyricColumn(ly: Lyrics?, idx: Int, anchor: Float, modifier: Modifier = Modif
     } else Modifier)) {
         val top = maxHeight * anchor
         var placed by remember(ly) { mutableStateOf(false) }
-        // during the intro no line is current: the count-in sits at the anchor (list item 0; line i is item i + 1)
-        val inIntro by remember(ly, pos) { derivedStateOf { pos != null && ly != null && ly.inIntro(pos.value) } }
-        val cur = if (inIntro) -1 else idx
-        val introStep by remember(ly, pos) { derivedStateOf { if (pos != null && ly != null) ly.introStep(pos.value) else null } }
-        LaunchedEffect(ly, cur, browsing) {
+        // while nobody sings no line is current: the count-in sits at the anchor, in list item 0 before the first line,
+        // or under the line before it, in that line's item (line i is item i + 1). [cur]: the last line begun, -1 in the intro
+        val rest by remember(ly, pos) { derivedStateOf { if (pos != null) ly?.restAt(pos.value) else null } }
+        val resting = rest != null
+        val cur = rest?.let { it.next - 1 } ?: idx
+        val introStep by remember(ly, pos) { derivedStateOf { if (pos != null) ly?.countInStep(pos.value) else null } }
+        val gaps = remember(ly) { ly?.lines?.indices?.filterTo(HashSet()) { ly.interludeAfter(it) != null }.orEmpty() }
+        val dotsRoom = with(LocalDensity.current) { 40.dp.roundToPx() }; val underDots = with(LocalDensity.current) { (lineGap / 2).roundToPx() }
+        LaunchedEffect(ly, cur, resting, browsing) {
             if (ly == null || ly.lines.isEmpty() || browsing) return@LaunchedEffect
             val target = cur + 1
             // centre the line on the anchor once its height is known; the first placement jumps, later ones glide
-            fun half() = if (centered) (list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }?.size ?: 0) / 2 else 0
+            // (an interlude's dots: the bottom of their line's item)
+            fun half(): Int {
+                val size = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }?.size ?: 0
+                return if (resting && cur >= 0) (size - underDots - if (centered) dotsRoom / 2 else dotsRoom).coerceAtLeast(0) else if (centered) size / 2 else 0
+            }
             if (!placed || ink.instant) { list.scrollToItem(target); list.scrollToItem(target, half()); placed = true; return@LaunchedEffect }
             // glide with one even ease-out (the default spring started fast and settled late)
             val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
@@ -653,12 +731,19 @@ fun LyricColumn(ly: Lyrics?, idx: Int, anchor: Float, modifier: Modifier = Modif
                 // the first line came would pull every line up under the glide to that line
                 val hasIntro = lines.isNotEmpty() && lines[0].startMs > 0
                 item(key = "intro") {
-                    Box(Modifier.fillMaxWidth().height(if (hasIntro || introStep != null) 40.dp else 0.dp), contentAlignment = if (align == Alignment.CenterHorizontally) Alignment.Center else Alignment.CenterStart) {
+                    Box(Modifier.fillMaxWidth().height(if (hasIntro) 40.dp else 0.dp), contentAlignment = if (align == Alignment.CenterHorizontally) Alignment.Center else Alignment.CenterStart) {
                         // going, the dots keep their last look: all three lit (the count-in's end)
-                        ScreenVisibility(introStep != null) { IntroDots(introStep ?: 2, Modifier.padding(horizontal = 26.dp), dot = 11.dp) }
+                        ScreenVisibility(rest?.next == 0) { IntroDots(introStep ?: 3, Modifier.padding(horizontal = 26.dp), dot = 11.dp) }
                     }
                 }
-                items(lines.size) { i -> Column(Modifier.padding(vertical = lineGap / 2), horizontalAlignment = align) { line(i, lines[i], i - cur) } }
+                items(lines.size) { i -> Column(Modifier.padding(vertical = lineGap / 2), horizontalAlignment = align) {
+                    // with nobody singing the line before the dots is a past one, and none is the current one
+                    line(i, lines[i], if (resting && i <= cur) i - cur - 1 else i - cur)
+                    // an interlude's dots, in room of their own that is there all along, like the intro's
+                    if (i in gaps) Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = if (align == Alignment.CenterHorizontally) Alignment.Center else Alignment.CenterStart) {
+                        ScreenVisibility(rest?.next == i + 1) { IntroDots(introStep ?: 3, Modifier.padding(horizontal = 26.dp), dot = 11.dp) }
+                    }
+                } }
             }
         }
         ScreenVisibility(browsing, Modifier.offset(y = top - 14.dp), fadeOnly = true) { ly.lines.getOrNull(aimed)?.let { l ->
@@ -778,6 +863,7 @@ internal fun Modifier.lyricBlurAt(dist: () -> Float, past: Boolean, inks: LyricI
                 clip = q != 0
             }
     }
+    if (glEffects) return glLyricBlur(dist, past)
     val level = dist().roundToInt()
     if (level <= 0) return this
     val radius = with(LocalDensity.current) { (listOf(0f, 1.0f, 2.2f, 3.4f)[level]).dp.toPx() }
@@ -788,6 +874,35 @@ internal fun Modifier.lyricBlurAt(dist: () -> Float, past: Boolean, inks: LyricI
     }.drawWithContent {
         drawContent()
         drawRect(ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated)), blendMode = BlendMode.DstIn)
+    }
+}
+
+/** The same by OpenGL (Android 10 to 12, see GlEffects). */
+@androidx.annotation.RequiresApi(29)
+@Composable
+private fun Modifier.glLyricBlur(dist: () -> Float, past: Boolean): Modifier {
+    val p = LocalInk.current.palette
+    val gl = rememberGlLayer(ink.music.ui.theme.GlUse.Lyrics)
+    val asked by rememberUpdatedState(dist)
+    val step = remember { derivedStateOf { (asked() * BLUR_STEPS).roundToInt().coerceIn(0, 3 * BLUR_STEPS) } }
+    val away = remember { derivedStateOf { step.value > 0 } }
+    return this.graphicsLayer {
+        val q = step.value
+        if (q == 0) { gl.off(); return@graphicsLayer }
+        val d = q / BLUR_STEPS.toFloat()
+        val radius = lyricBlurRadius(d, density)
+        val reach = blurReach(radius) + 1f
+        gl.through(DITHER, if (radius < .3f) 0f else radius, wholeBox(-reach, -reach, size.width + reach, size.height + reach),
+            margin = kotlin.math.ceil(blurReach(lyricBlurRadius(3f, density))).toInt() + 1, lively = true) {
+            lyricDots(it, d, past, if (past) p.fg else p.mu, p.mu, density)
+        }
+    }.drawWithContent {
+        if (!away.value) drawContent()
+        else with(gl) {
+            take { this@drawWithContent.drawContent() }
+            // (a line that has only just come in, still without its first picture: not sharp for that moment)
+            if (has) show() else if (refused || step.value < BLUR_STEPS / 2) drawContent()
+        }
     }
 }
 
@@ -917,7 +1032,7 @@ private class LyricMixes(private val key: LyricDitherKey, private val inks: Lyri
     @androidx.annotation.RequiresApi(33)
     fun effect(q: Int, past: Boolean): androidx.compose.ui.graphics.RenderEffect = effects[2 * q + if (past) 1 else 0] ?: run {
         val d = q / BLUR_STEPS.toFloat()
-        lyricDots(sh, d, past, if (past) key.foreground else key.muted, key.muted, key.density)
+        lyricDots(AgslInputs(sh), d, past, if (past) key.foreground else key.muted, key.muted, key.density)
         sh.setFloatUniform("level", lyricLevels(d, key.density))
         sh.setFloatUniform("most", lyricMost(d, key.density))
         sh.setFloatUniform("margin", margin.toFloat())
@@ -976,15 +1091,14 @@ private fun createLyricDither(q: Int, past: Boolean, near: Color, far: Color, de
         val d = q / BLUR_STEPS.toFloat()
         val radius = lyricBlurRadius(d, density)
         val sh = android.graphics.RuntimeShader(DITHER)
-        lyricDots(sh, d, past, near, far, density)
+        lyricDots(AgslInputs(sh), d, past, near, far, density)
         val fx = android.graphics.RenderEffect.createRuntimeShaderEffect(sh, "content")
         return (if (radius < .3f) fx else android.graphics.RenderEffect.createChainEffect(fx,
             android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.DECAL))).asComposeRenderEffect()
 }
 
 /** The dots a line [d] lines away is cut into. */
-@androidx.annotation.RequiresApi(33)
-private fun lyricDots(sh: android.graphics.RuntimeShader, d: Float, past: Boolean, near: Color, far: Color, density: Float) {
+private fun lyricDots(sh: ShaderInputs, d: Float, past: Boolean, near: Color, far: Color, density: Float) {
     val c = lerpColor(near, far, d.coerceAtMost(1f))
     sh.setFloatUniform("ink", c.red, c.green, c.blue, 1f)
     sh.setFloatUniform("gain", 1f + .35f * d.coerceAtMost(1f))                      // just enough to keep blurred strokes from thinning
@@ -1016,7 +1130,7 @@ internal fun LyricsD(nav: Nav) {
             // small dotted glyphs were tiring to read line after line (the dot field behind still says "dot matrix")
             val wide = LocalWindow.current != WindowKind.Phone
             val size = if (d == 0) (if (wide) 28.sp else 22.sp) else (if (wide) 20.sp else 16.sp)
-            val m = Modifier.padding(horizontal = 26.dp).fillMaxWidth().tap { b.playback.seekTo(line.startMs) }
+            val m = Modifier.padding(horizontal = 26.dp).fillMaxWidth().fingerOnly().tap { b.playback.seekTo(line.startMs) }
             // becoming (or leaving) the current line steps over in the panel's own way instead of switching at once
             Refresh(d == 0, Modifier.fillMaxWidth()) { cur ->
                 val sz = if (cur) (if (wide) 28.sp else 22.sp) else (if (wide) 20.sp else 16.sp)
@@ -1172,6 +1286,8 @@ fun QualitySheet(onClose: () -> Unit) {
     val st by b.playback.state.collectAsStateWithLifecycle()
     val chosen = b.settings.settings.collectAsStateWithLifecycle().value.streamQuality
     val t = st.current
+    // the next song plays its own file: nothing to choose any more
+    LaunchedEffect(st.canChooseQuality) { if (!st.canChooseQuality) onClose() }
     val local by remember(t?.id) { t?.let { b.downloads.isDownloaded(it.id) } ?: kotlinx.coroutines.flow.flowOf(false) }.collectAsStateWithLifecycle(false)
     val top = t?.let { bestQuality(it) } ?: Quality.HIRES
     val source = st.lxSource?.let { sourceLabel(it, b.sources.scripts.collectAsStateWithLifecycle().value) { it } }
@@ -1218,7 +1334,7 @@ fun BufferingNote(st: PlaybackState, modifier: Modifier = Modifier) {
 fun QueueSheet(onClose: () -> Unit) {
     var past by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = past) { past = false }
-    Box(Modifier.fillMaxWidth().fillMaxHeight(.64f).background(LocalInk.current.palette.bg).tap { }) {
+    Box(Modifier.fillMaxWidth().fillMaxHeight(.64f).background(LocalInk.current.palette.bg).still()) {
         Refresh(past, Modifier.fillMaxSize()) { shown ->
             if (shown) PastQueues(onBack = { past = false }, onClose = onClose) { past = false }
             else QueueRows(onPast = { past = true }, onClose = onClose)
@@ -1229,7 +1345,7 @@ fun QueueSheet(onClose: () -> Unit) {
 /** 历史播放列表 on its own (C's wide player, whose queue is a pane and not a sheet). */
 @Composable
 fun PastQueueSheet(onClose: () -> Unit) {
-    Box(Modifier.fillMaxWidth().fillMaxHeight(.64f).background(LocalInk.current.palette.bg).tap { }) { PastQueues(onBack = null, onClose = onClose, onPicked = onClose) }
+    Box(Modifier.fillMaxWidth().fillMaxHeight(.64f).background(LocalInk.current.palette.bg).still()) { PastQueues(onBack = null, onClose = onClose, onPicked = onClose) }
 }
 
 @Composable
@@ -1254,11 +1370,12 @@ private fun QueueRows(onPast: () -> Unit, onClose: () -> Unit) {
                 val t = r.item; val i = r.index
                 val on = !r.leaving && i == st.index
                 LeavingRow(r) {
-                    Row(Modifier.fillMaxWidth().height(44.dp).rule(p.fa, dotted = ink.isC).tap { if (!r.leaving) b.playback.skipTo(i) }, verticalAlignment = Alignment.CenterVertically) {
+                    val remove = { if (!r.leaving) b.playback.removeAt(i) }
+                    Row(Modifier.fillMaxWidth().height(44.dp).rule(p.fa, dotted = ink.isC).then(if (on) KeyPlace(begins = true) else Modifier).tapRemove(remove) { if (!r.leaving) b.playback.skipTo(i) }, verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(18.dp)) { if (on) Txt("♪", 12.sp) }
                         Txt(t.name, 13.sp, weight = if (on) FontWeight.Bold else FontWeight.Medium)
                         Txt(" · ${t.artistText}", 11.sp, color = p.mu, modifier = Modifier.weight(1f))
-                        Box(Modifier.size(34.dp).tap { if (!r.leaving) b.playback.removeAt(i) }, contentAlignment = Alignment.Center) { Icon(Ic.close, size = 14.dp, color = p.mu) }
+                        Box(Modifier.size(34.dp).fingerOnly().tap(remove), contentAlignment = Alignment.Center) { Icon(Ic.close, size = 14.dp, color = p.mu) }
                     }
                 }
             }
@@ -1290,7 +1407,8 @@ private fun PastQueues(onBack: (() -> Unit)?, onClose: () -> Unit, onPicked: () 
             items(rows, key = { it.key }) { r ->
                 val q = r.item
                 LeavingRow(r) {
-                    Row(Modifier.fillMaxWidth().height(58.dp).rule(p.fa, dotted = ink.isC).tap { if (!r.leaving) { b.playback.resume(q.id); onPicked() } },
+                    val forget = { if (!r.leaving) b.playback.forget(q.id) }
+                    Row(Modifier.fillMaxWidth().height(58.dp).rule(p.fa, dotted = ink.isC).tapRemove(forget) { if (!r.leaving) { b.playback.resume(q.id); onPicked() } },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Cover(q.track.album.coverUrl, 40.dp)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1298,7 +1416,7 @@ private fun PastQueues(onBack: (() -> Unit)?, onClose: () -> Unit, onPicked: () 
                             Txt(txf("%d 首", q.count) + " · " + txf("听到 %s", q.track.name), 11.sp, color = p.mu)
                         }
                         Txt(timeAgo(q.atMs), 10.5.sp, color = p.mu)
-                        Box(Modifier.size(34.dp).semantics { contentDescription = remove + " " + q.context.title }.tap { if (!r.leaving) b.playback.forget(q.id) }, contentAlignment = Alignment.Center) { Icon(Ic.close, size = 14.dp, color = p.mu) }
+                        Box(Modifier.size(34.dp).semantics { contentDescription = remove + " " + q.context.title }.fingerOnly().tap(forget), contentAlignment = Alignment.Center) { Icon(Ic.close, size = 14.dp, color = p.mu) }
                     }
                 }
             }

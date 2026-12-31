@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -15,10 +16,13 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextOverflow
 import ink.music.core.model.ThemeId
 import kotlin.math.roundToInt
@@ -49,6 +53,46 @@ fun InkText(
         InkTextBody(prev, style, Modifier.changeSide(ink, true) { ch.progress }, color, maxLines, overflow, dotMatrix)
         InkTextBody(text, style, Modifier.changeSide(ink, false) { ch.progress }, color, maxLines, overflow, dotMatrix)
     }
+}
+
+/**
+ * The sung part of a lyric laid out in [l], painted over it in [color]: line after line, whole characters clipped to
+ * their boxes, the next one soaking in by its alpha. The text is laid out once and never re-spanned, so the characters
+ * beside the boundary keep their pixels as it moves.
+ */
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSung(l: androidx.compose.ui.text.TextLayoutResult, length: Int, progress: Float, color: Color, shadow: Shadow? = null) {
+    val done = progress * length
+    val full = done.toInt().coerceAtMost(length); val part = done - full
+    if (full > 0) for (ln in 0 until l.lineCount) {
+        val a = l.getLineStart(ln); val z = minOf(l.getLineEnd(ln, visibleEnd = true), full)
+        if (z <= a) break
+        val r0 = l.getBoundingBox(a); val r1 = l.getBoundingBox(z - 1)
+        clipRect(minOf(r0.left, r1.left), l.getLineTop(ln), maxOf(r0.right, r1.right), l.getLineBottom(ln)) { drawText(l, color, shadow = shadow) }
+    }
+    if (part > 0f && full < length) {
+        val r = l.getBoundingBox(full); val ln = l.getLineForOffset(full)
+        clipRect(r.left, l.getLineTop(ln), r.right, l.getLineBottom(ln)) { drawText(l, color.copy(alpha = color.alpha * part), shadow = shadow) }
+    }
+}
+
+/**
+ * A lyric with its sung part filled in, in the hand of [InkText]: A inks the characters in over [color], C turns them
+ * to reverse video, D lights them. [progress] is the share of the letters sung, read while drawing on A.
+ */
+@Composable
+fun SungText(text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color, sungColor: Color, sungBlock: Color? = null, maxLines: Int = 1, progress: () -> Float) {
+    val ink = LocalInk.current
+    if (!ink.isA) {
+        PixelText(text, style.fontSize, color, modifier, maxLines = maxLines, cell = ink.cell, bold = (style.fontWeight?.weight ?: 400) >= 600,
+            align = style.textAlign, progress = progress(), sungColor = sungColor, sungBlock = sungBlock)
+        return
+    }
+    val layout = remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    val edge = Shadow(sungColor.copy(alpha = .55f), Offset.Zero, 1.2f)
+    BasicText(text, (if (ink.inkMorph) modifier.morphPart(false) else modifier).screenGlyphs(ink.theme).drawWithContent {
+        drawContent()
+        layout.value?.let { drawSung(it, text.length, progress(), sungColor, edge) }
+    }, style.copy(color = color, shadow = Shadow(color.copy(alpha = .55f), Offset.Zero, 1.2f)), onTextLayout = { layout.value = it }, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -86,6 +130,24 @@ private fun InkTextBody(text: String, style: TextStyle, modifier: Modifier, colo
     var s = if (ink.isA) style.copy(shadow = Shadow(color.copy(alpha = .55f), Offset.Zero, 1.2f)) else style
     s = pixelSnapped(s, dens)
     s = if (brush != null) s.copy(brush = brush) else s.copy(color = color)
+    // under the true-screen panel the display fonts are drawn like the pixel font: every one of their pixels a whole
+    // number of panel pixels, standing on its grid (a stroke over the edge of two panel pixels came out twice as wide)
+    val grid = LocalSimGrid.current
+    val em = when { ink.isA -> 0; style.fontFamily === InkFonts.pixel -> 8; style.fontFamily === InkFonts.term -> 16; else -> 0 }
+    if (grid != null && em > 0 && style.fontSize.isSp) {
+        val unit = em * grid.cell
+        val px = with(dens) { style.fontSize.toPx() }
+        val size = with(dens) { ((px / unit).roundToInt().coerceAtLeast(1) * unit).toSp() }
+        val place = rememberPanelPlace()
+        val lay = remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+        BasicText(text, modifier.panelPlace(place).drawWithContent {
+            val l = lay.value ?: return@drawWithContent
+            val x = if (l.lineCount > 0) l.getLineLeft(0) else 0f; val y = l.firstBaseline
+            val o = place.snap(x, y)
+            translate(o.x - x, o.y - y) { this@drawWithContent.drawContent() }
+        }, style.copy(color = color, fontSize = size), onTextLayout = { lay.value = it }, maxLines = maxLines, overflow = overflow)
+        return
+    }
     // inside an ink change, each line of text goes down about its own middle (see morphPart)
     BasicText(text, if (ink.inkMorph) modifier.morphPart(false) else modifier, s, maxLines = maxLines, overflow = overflow)
 }

@@ -45,7 +45,7 @@ object InkGlowWindow {
                 settings.settings.map { it.inkGlow && it.inkGlowOverlay }.distinctUntilChanged()) { a, p, on -> Triple(a, p, on) }
                 .collect { (a, playing, on) ->
                     linger?.cancel()
-                    val ok = a && on && ink.music.ui.theme.runtimeShaders && Settings.canDrawOverlays(app)
+                    val ok = a && on && ink.music.ui.theme.shaderEffects && Settings.canDrawOverlays(app)
                     when {
                         !ok -> hide(app)
                         playing -> show(app, playback, settings)

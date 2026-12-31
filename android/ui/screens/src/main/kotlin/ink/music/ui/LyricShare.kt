@@ -90,7 +90,7 @@ fun LyricShareSheet(req: LyricShareReq, onClose: () -> Unit) {
         rendered = ReadyCard(draft, bitmap)
     }
     val ready = rendered?.takeIf { it.draft == draft }
-    Column(Modifier.fillMaxWidth().background(p.bg).tap { }.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp)) {
+    Column(Modifier.fillMaxWidth().background(p.bg).still().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp)) {
         Txt(tx("歌词分享"), 15.sp, weight = FontWeight.Bold, family = ink.headFont)
         if (!instrumental) Txt(txf("选择要分享的歌词（最多 %d 句）", MAX_LINES), 11.sp, color = p.mu, modifier = Modifier.padding(bottom = 8.dp))
         @Composable fun edit(label: String, value: String, singleLine: Boolean, change: (String) -> Unit) {
@@ -145,7 +145,7 @@ fun LyricShareSheet(req: LyricShareReq, onClose: () -> Unit) {
     }
 }
 
-private suspend fun loadCardCover(ctx: Context, url: String?): Bitmap? {
+internal suspend fun loadCardCover(ctx: Context, url: String?): Bitmap? {
     url ?: return null
     sampleCoverBitmap(url, 256)?.let { return it }
     return withContext(Dispatchers.IO) {
@@ -156,10 +156,13 @@ private suspend fun loadCardCover(ctx: Context, url: String?): Bitmap? {
     }
 }
 
-private suspend fun saveCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue) {
+private suspend fun saveCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue) = savePng(ctx, "Monaria_lyrics") { LyricCardMetadata.write(bmp, it, cue) }
+
+/** Puts a picture into the phone's album; says how it went. */
+internal suspend fun savePng(ctx: Context, name: String, write: (java.io.OutputStream) -> Boolean) {
     val ok = withContext(Dispatchers.IO) {
         runCatching {
-            val name = "Monaria_lyrics_${System.currentTimeMillis()}.png"
+            val name = "${name}_${System.currentTimeMillis()}.png"
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 val v = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -170,7 +173,7 @@ private suspend fun saveCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue) {
                 val uri = ctx.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return@runCatching false
                 var published = false
                 try {
-                    if (ctx.contentResolver.openOutputStream(uri)?.use { LyricCardMetadata.write(bmp, it, cue) } != true) {
+                    if (ctx.contentResolver.openOutputStream(uri)?.use(write) != true) {
                         return@runCatching false
                     }
                     published = ctx.contentResolver.update(uri, android.content.ContentValues().apply {
@@ -185,7 +188,7 @@ private suspend fun saveCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue) {
                 val f = java.io.File(dir, name)
                 var written = false
                 try {
-                    written = f.outputStream().use { LyricCardMetadata.write(bmp, it, cue) }
+                    written = f.outputStream().use(write)
                     written
                 } finally {
                     if (!written) f.delete()
@@ -196,13 +199,16 @@ private suspend fun saveCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue) {
     android.widget.Toast.makeText(ctx, if (ok) tx("已保存到相册") else tx("图片保存失败"), android.widget.Toast.LENGTH_SHORT).show()
 }
 
-private suspend fun shareCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue): Boolean {
+private suspend fun shareCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue) =
+    sharePng(ctx, "lyrics_${cue.trackId}.png", tx("分享歌词")) { LyricCardMetadata.write(bmp, it, cue) }
+
+internal suspend fun sharePng(ctx: Context, name: String, title: String, write: (java.io.OutputStream) -> Boolean): Boolean {
     val uri = withContext(Dispatchers.IO) {
         runCatching {
             val dir = java.io.File(ctx.cacheDir, "shared").apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }   // only the latest card is kept
-            val f = java.io.File(dir, "lyrics_${cue.trackId}.png")
-            if (!f.outputStream().use { LyricCardMetadata.write(bmp, it, cue) }) {
+            val f = java.io.File(dir, name)
+            if (!f.outputStream().use(write)) {
                 f.delete()
                 return@runCatching null
             }
@@ -211,7 +217,7 @@ private suspend fun shareCard(ctx: Context, bmp: Bitmap, cue: LyricCardCue): Boo
     } ?: run { android.widget.Toast.makeText(ctx, tx("图片保存失败"), android.widget.Toast.LENGTH_SHORT).show(); return false }
     val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("image/png")
         .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    ctx.startActivity(android.content.Intent.createChooser(send, tx("分享歌词")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    ctx.startActivity(android.content.Intent.createChooser(send, title).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     return true
 }
 
@@ -227,14 +233,14 @@ internal fun lyricCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, li
 }
 
 private fun Color.argb() = toArgb()
-private fun mixArgb(a: Color, b: Color, k: Float) = androidx.compose.ui.graphics.lerp(a, b, k).toArgb()
+internal fun mixArgb(a: Color, b: Color, k: Float) = androidx.compose.ui.graphics.lerp(a, b, k).toArgb()
 
-private fun serif(ctx: Context, weight: Int): Typeface {
+internal fun cardSerif(ctx: Context, weight: Int): Typeface {
     if (android.os.Build.VERSION.SDK_INT < 29) ink.music.ui.theme.BundledFonts.typeface(ctx, ink.music.ui.theme.BundledFonts.SERIF, weight)?.let { return it }
     val base = ink.music.ui.theme.BundledFonts.typeface(ctx, ink.music.ui.theme.BundledFonts.SERIF) ?: Typeface.SERIF
     return if (android.os.Build.VERSION.SDK_INT >= 28) Typeface.create(base, weight, false) else Typeface.create(base, if (weight >= 600) Typeface.BOLD else Typeface.NORMAL)
 }
-private fun pixelFace(ctx: Context): Typeface =
+internal fun cardPixels(ctx: Context): Typeface =
     ink.music.ui.theme.BundledFonts.typeface(ctx, ink.music.ui.theme.BundledFonts.PIXEL) ?: Typeface.MONOSPACE
 
 internal fun cardTextLayout(text: String, paint: TextPaint, width: Int, spacing: Float = 1f, maxLines: Int = 2): StaticLayout =
@@ -253,8 +259,8 @@ private fun dateText() = java.time.LocalDate.now().let { "%d · %02d · %02d".fo
 private fun paperCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, lines: List<Pair<String, String?>>, header: String): Bitmap {
     val p = ink.palette; val pad = 88
     val inner = W - pad * 2
-    val lyricP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = serif(ctx, 700); textSize = 56f; color = p.fg.argb() }
-    val transP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = serif(ctx, 400); textSize = 32f; color = p.mu.argb() }
+    val lyricP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = cardSerif(ctx, 700); textSize = 56f; color = p.fg.argb() }
+    val transP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = cardSerif(ctx, 400); textSize = 32f; color = p.mu.argb() }
     val blocks = lines.map { (a, b) -> cardTextLayout(a, lyricP, inner, 1.18f) to b?.takeIf { it.isNotBlank() }?.let { cardTextLayout(it, transP, inner, 1.2f) } }
     val lyricH = blocks.sumOf { (a, b) -> a.height + (b?.let { it.height + 10 } ?: 0) + 34 } - 34
     val top = 210; val footer = 88 + 52 + 176
@@ -268,7 +274,7 @@ private fun paperCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, lin
         fleck.color = if (rnd.nextFloat() < .6f) mixArgb(p.bg, p.fg, .07f + rnd.nextFloat() * .06f) else mixArgb(p.bg, Color.White, .5f)
         val x = rnd.nextInt(W).toFloat(); val y = rnd.nextInt(h).toFloat(); c.drawRect(x, y, x + 2, y + 2, fleck)
     }
-    val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = serif(ctx, 500); textSize = 26f; color = p.mu.argb(); letterSpacing = .3f }
+    val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = cardSerif(ctx, 500); textSize = 26f; color = p.mu.argb(); letterSpacing = .3f }
     val date = dateText()
     val headerY = pad - small.ascent()
     c.drawText(singleLine(header, small, inner - small.measureText(date) - 32f), pad.toFloat(), headerY, small)
@@ -277,7 +283,7 @@ private fun paperCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, lin
     c.drawRect(pad.toFloat(), 150f, (W - pad).toFloat(), 156f, rule)
     c.drawRect(pad.toFloat(), 164f, (W - pad).toFloat(), 166f, rule)
     // the quote mark, light, behind the first line
-    val quote = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = serif(ctx, 700); textSize = 200f; color = p.mu2.copy(alpha = .55f).argb() }
+    val quote = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = cardSerif(ctx, 700); textSize = 200f; color = p.mu2.copy(alpha = .55f).argb() }
     c.drawText("“", pad.toFloat(), top + 150f, quote)
     var y = (top + 60).toFloat()
     for ((a, b) in blocks) {
@@ -296,8 +302,8 @@ private fun paperCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, lin
         c.drawBitmap(cover, null, RectF(pad + 8f, y + 8f, pad + 8f + cs, y + 8f + cs), Paint(Paint.FILTER_BITMAP_FLAG))
         tx0 = pad + cs + 50f
     }
-    val titleP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = serif(ctx, 700); textSize = 40f; color = p.fg.argb() }
-    val subP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = serif(ctx, 400); textSize = 28f; color = p.mu.argb() }
+    val titleP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = cardSerif(ctx, 700); textSize = 40f; color = p.fg.argb() }
+    val subP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = cardSerif(ctx, 400); textSize = 28f; color = p.mu.argb() }
     val tw = (W - pad - tx0).toInt()
     c.drawText(android.text.TextUtils.ellipsize(t.name, titleP, tw.toFloat(), android.text.TextUtils.TruncateAt.END).toString(), tx0, y + 62, titleP)
     c.drawText(android.text.TextUtils.ellipsize("${t.artistText} · ${t.album.name}", subP, tw.toFloat(), android.text.TextUtils.TruncateAt.END).toString(), tx0, y + 110, subP)
@@ -318,7 +324,7 @@ private fun paperCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, lin
 private fun lcdCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, lines: List<Pair<String, String?>>, header: String): Bitmap {
     val p = ink.palette; val cell = 4
     val margin = 56; val sx = margin + 30; val inner = W - sx * 2
-    val px = TextPaint().apply { typeface = pixelFace(ctx); isAntiAlias = false; isFilterBitmap = false; textSize = 48f; color = p.fg.argb() }
+    val px = TextPaint().apply { typeface = cardPixels(ctx); isAntiAlias = false; isFilterBitmap = false; textSize = 48f; color = p.fg.argb() }
     val pxT = TextPaint(px).apply { textSize = 36f; color = p.mu.argb() }
     val blocks = lines.map { (a, b) -> cardTextLayout(a, px, inner, 1.25f) to b?.takeIf { it.isNotBlank() }?.let { cardTextLayout(it, pxT, inner, 1.2f) } }
     val lyricH = blocks.sumOf { (a, b) -> a.height + (b?.let { it.height + 8 } ?: 0) + 28 } - 28
@@ -375,7 +381,7 @@ private fun lcdCard(ctx: Context, ink: InkStyle, t: Track, cover: Bitmap?, lines
 }
 
 /** The cover as the LCD shows it: [n]×[n] panel pixels, 4 grays (or 7 levels a channel with 彩色像素), Bayer dither. */
-private fun ditherCover(src: Bitmap, n: Int, p: Palette, colour: Boolean): Bitmap {
+internal fun ditherCover(src: Bitmap, n: Int, p: Palette, colour: Boolean): Bitmap {
     val s = Bitmap.createScaledBitmap(src, n, n, true)
     val out = IntArray(n * n); s.getPixels(out, 0, n, 0, 0, n, n)
     val bayer = intArrayOf(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
@@ -400,7 +406,7 @@ private fun segmentCard(ctx: Context, ink: InkStyle, t: Track, lines: List<Pair<
     val p = ink.palette; val pad = 72; val pitch = 6
     val cols = (W - pad * 2) / pitch
     // the matrix rows: the text laid out in the 12 px pixel font, each pixel a dot
-    val px = TextPaint().apply { typeface = pixelFace(ctx); isAntiAlias = false; textSize = 12f; color = android.graphics.Color.BLACK }
+    val px = TextPaint().apply { typeface = cardPixels(ctx); isAntiAlias = false; textSize = 12f; color = android.graphics.Color.BLACK }
     val texts = lines.flatMap { (a, b) -> listOfNotNull(a, b?.takeIf { it.isNotBlank() }) }
     val isTrans = lines.flatMap { (_, b) -> listOfNotNull(false, if (b.isNullOrBlank()) null else true) }
     val masks = texts.map { s -> cardTextLayout(s, px, cols, 1.15f).let { l -> Bitmap.createBitmap(cols, l.height.coerceAtLeast(1), Bitmap.Config.ALPHA_8).also { l.draw(Canvas(it)) } } }
@@ -414,7 +420,7 @@ private fun segmentCard(ctx: Context, ink: InkStyle, t: Track, lines: List<Pair<
     val ghost = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.fg.copy(alpha = .07f).argb() }
     val orange = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink.accent.argb() }
     // legend, in small caps of the pixel font
-    val leg = TextPaint().apply { typeface = pixelFace(ctx); isAntiAlias = false; textSize = 24f; color = p.mu.argb(); letterSpacing = .2f }
+    val leg = TextPaint().apply { typeface = cardPixels(ctx); isAntiAlias = false; textSize = 24f; color = p.mu.argb(); letterSpacing = .2f }
     val legendY = pad - leg.ascent()
     val timeX = W - pad - 4 * (segH * .62f) - 40f
     c.drawText(singleLine(header, leg, timeX - pad - 24f), pad.toFloat(), legendY, leg)
@@ -453,7 +459,7 @@ private fun segmentCard(ctx: Context, ink: InkStyle, t: Track, lines: List<Pair<
 }
 
 /** One seven-segment digit at ([x], [y]), [w]×[h]: every segment drawn unlit (the ghost), then the lit ones. */
-private fun sevenSeg(c: Canvas, x: Float, y: Float, w: Float, h: Float, d: Int, lit: Paint, ghost: Paint) {
+internal fun sevenSeg(c: Canvas, x: Float, y: Float, w: Float, h: Float, d: Int, lit: Paint, ghost: Paint) {
     val on = intArrayOf(0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F)[d.coerceIn(0, 9)]
     val tk = w * .18f; val half = h / 2
     fun seg(i: Int, path: android.graphics.Path) = c.drawPath(path, if (on shr i and 1 == 1) lit else ghost)

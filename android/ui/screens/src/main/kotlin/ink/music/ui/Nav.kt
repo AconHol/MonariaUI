@@ -25,6 +25,7 @@ sealed interface Route {
     data class CommentReplies(val trackId: Long, val commentId: Long, val userName: String) : Route
     data class Similar(val trackId: Long, val title: String) : Route
     data object Ranking : Route
+    data object Listening : Route
     data object Cloud : Route
     data object About : Route
     data object Debug : Route
@@ -39,6 +40,7 @@ sealed interface Route {
     data object Changelog : Route
     data class SettingsSection(val id: String) : Route
     data object DisplaySize : Route
+    data object PanelWidth : Route
     data object Local : Route            // v16 本地音乐
     data object Sources : Route
     data class SourceLog(val id: String) : Route
@@ -51,6 +53,8 @@ sealed interface Route {
     data class SongInfo(val trackId: Long) : Route
     data object ListTools : Route
     data object ImportPlaylist : Route
+    /** 查看封面: the picture at this address. */
+    data class CoverView(val url: String) : Route
 }
 
 val Route.inPlayer get() = this == Route.Player || this == Route.Lyrics
@@ -59,18 +63,18 @@ val Route.title: String get() = when (this) {
     Route.Settings -> tx("设置"); Route.Player -> tx("播放"); Route.Lyrics -> tx("歌词")
     is Route.Album -> title; is Route.Artist -> title; Route.Downloads -> tx("本地与下载"); Route.Recent -> tx("最近播放"); is Route.Comments -> tx("评论")
     Route.Toplists -> tx("排行榜"); Route.RecPlaylists -> tx("推荐歌单"); Route.DesktopLyricSettings -> tx("桌面歌词样式"); Route.Changelog -> tx("更新日志"); Route.NewSongs -> tx("新歌速递"); is Route.SettingsChoice -> tx("设置"); is Route.SettingsSection -> settingsSectionTitle(id); Route.DisplaySize -> tx("显示大小")
-    is Route.CommentReplies -> tx("回复"); is Route.Similar -> tx("相似歌曲"); Route.Ranking -> tx("听歌排行"); Route.Cloud -> tx("我的云盘"); Route.About -> tx("关于"); Route.Debug -> tx("调试信息"); Route.HomeSections -> tx("首页栏目")
+    is Route.CommentReplies -> tx("回复"); is Route.Similar -> tx("相似歌曲"); Route.Ranking -> tx("听歌排行"); Route.Listening -> tx("听歌时长"); Route.Cloud -> tx("我的云盘"); Route.About -> tx("关于"); Route.Debug -> tx("调试信息"); Route.HomeSections -> tx("首页栏目")
     is Route.CatalogSources -> if (charts) tx("排行榜来源") else tx("搜索来源")
     Route.LocalPlayback -> tx("播放来源")
     is Route.Versions -> tx("换一个版本")
-    Route.LyricSources -> tx("歌词来源顺序")
+    Route.LyricSources -> tx("歌词来源顺序"); Route.PanelWidth -> tx("播放侧栏宽度")
     Route.ListTools -> tx("新建歌单")
     Route.ImportPlaylist -> tx("导入歌单")
     Route.Sources -> tx("音源管理"); is Route.SourceLog -> tx("调试日志")
     Route.CrashLogs -> tx("崩溃日志"); is Route.CrashReport -> tx("崩溃")
     Route.Local -> tx("本地音乐"); Route.LocalSettings -> tx("本地音乐设置"); Route.DownloadSettings -> tx("下载设置")
     is Route.LocalGroup -> if (kind == LocalGroupKind.FOLDER) folderName(key) else key
-    is Route.SongInfo -> tx("歌曲信息")
+    is Route.SongInfo -> tx("歌曲信息"); is Route.CoverView -> tx("封面")
 }
 
 /**
@@ -92,6 +96,10 @@ class Nav(start: List<Route> = listOf(Route.Home)) {
     var sortList by mutableStateOf<Long?>(null)
     /** 歌词分享 open for this song, starting at this line. */
     var lyricShare by mutableStateOf<LyricShareReq?>(null)
+    /** 听歌小票 of these days. */
+    internal var slip by mutableStateOf<Period?>(null)
+    /** 听歌时长 opens with what was looked at last: a week, a month or a year. */
+    internal var reach = Reach.WEEK
     var sheetMode by mutableStateOf(false)
     var sheetQuality by mutableStateOf(false)
     /** Song whose 音乐回忆 sheet is open. */

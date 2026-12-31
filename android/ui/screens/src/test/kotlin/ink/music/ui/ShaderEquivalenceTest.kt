@@ -357,7 +357,7 @@ class ShaderEquivalenceTest {
                         val optShader = optShaders.getValue(variant)
                         optShader.setInputShader("content", inputShader)
                         applyMorphUniforms(
-                            optShader, w.toFloat(), h.toFloat(), padPx, density, t, leaving, spread, nparts,
+                            ink.music.ui.theme.AgslInputs(optShader), w.toFloat(), h.toFloat(), padPx, density, t, leaving, spread, nparts,
                             tt, t085, sink, lift, amp, defocus, fallX, fallY, pushX, pushY,
                             boxes, spreads, margins, minX, minY, maxX, maxY, maxMargin + 1f, hasMotion,
                         )

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -44,6 +45,30 @@ val trueScreenFull: Boolean get() = Build.VERSION.SDK_INT >= 33 && !forceLegacyS
 /** The panel grid in force: pixel text snaps to it so every glyph pixel lands on exactly one panel pixel. */
 class SimGrid(val cell: Int) { var origin by mutableStateOf(Offset.Zero) }
 val LocalSimGrid = staticCompositionLocalOf<SimGrid?> { null }
+
+/**
+ * Where something drawn cell by cell stands on the panel's grid. Off the grid by a device pixel or two, one panel pixel
+ * covers parts of two cells, and takes the inkier of them: light strokes on a dark bar grew thin or went missing.
+ */
+class PanelPlace(val grid: SimGrid?) {
+    // how far into a panel pixel the element stands: written only when that changes, and what reads it draws again
+    private var phase by mutableStateOf(Offset.Zero)
+    internal fun at(c: androidx.compose.ui.layout.LayoutCoordinates) {
+        val g = grid ?: return
+        val p = c.positionInWindow() - g.origin
+        phase = Offset(p.x.mod(g.cell.toFloat()), p.y.mod(g.cell.toFloat()))
+    }
+    /** The place on the grid nearest to [x], [y] (in the element's own coordinates); as it is without a grid. */
+    fun snap(x: Float, y: Float): Offset {
+        val g = grid?.cell?.toFloat() ?: return Offset(x, y)
+        return Offset(((phase.x + x) / g).roundToInt() * g - phase.x, ((phase.y + y) / g).roundToInt() * g - phase.y)
+    }
+}
+
+@Composable
+fun rememberPanelPlace(): PanelPlace { val g = LocalSimGrid.current; return remember(g) { PanelPlace(g) } }
+/** Follows the element wherever it goes (a list scrolling carries it along without placing it anew). */
+fun Modifier.panelPlace(place: PanelPlace): Modifier = if (place.grid == null) this else onGloballyPositioned { place.at(it) }
 
 /** Panel pitch in device pixels: the cell of 13 sp pixel text. */
 @Composable
@@ -151,12 +176,27 @@ fun TrueScreen(on: Boolean, modifier: Modifier = Modifier, inkTexture: Boolean =
     val cell = simCell()
     val grid = remember(cell) { SimGrid(cell) }
     val mode = when { ink.isA -> 0; ink.isC -> 1; else -> 2 }
-    // 兼容渲染 (before Android 13, a debug setting): the same shaders, run by OpenGL
-    if (!trueScreenFull && LocalLegacyScreen.current && legacyScreenAvailable && (on || inkTexture)) {
-        val look = LegacyLook(on, inkTexture, mode, cell, ink.palette.fg, ink.palette.bg, ink.lcdColor)
+    // Before Android 13: the same shaders, run by OpenGL. The pages live in a view of their own for that, and stay in it
+    // with nothing to run too (C and D without the true screen, 完整视觉效果 off): moved in or out of it they would be
+    // there twice for a moment, which their saved state does not allow.
+    val hosted = !trueScreenFull && (GlEffects.available || LocalLegacyScreen.current && legacyScreenAvailable)
+    // (null: D's own screen, inside the one round the whole app, just came. The pages may still be where they were until
+    // this composition is done, so its view gets them a frame later; the change of screens covers that frame.)
+    val within = LocalHosted.current
+    var inside by remember { mutableStateOf<Boolean?>(if (hosted && within) null else hosted) }
+    if (inside != hosted) {
+        androidx.compose.runtime.LaunchedEffect(hosted) { androidx.compose.runtime.withFrameNanos { }; inside = hosted }
+        Box(modifier.background(ink.palette.bg))
+        return
+    }
+    if (hosted) {
+        val look = if (LocalLegacyScreen.current && legacyScreenAvailable && (on || inkTexture)) LegacyLook(on, inkTexture, mode, cell, ink.palette.fg, ink.palette.bg, ink.lcdColor) else null
         LegacyScreenHost(look, modifier.background(ink.palette.bg).onPlaced { grid.origin = it.positionInWindow() }) {
-            CompositionLocalProvider(LocalSimGrid provides (if (mode == 0 || !on) null else grid), LocalInkGlass provides inkTexture,
-                LocalMarkPictures provides (mode == 0), LocalPanelShade provides shade(mode == 0 && on, ink.palette.fg, ink.palette.bg)) { content() }
+            CompositionLocalProvider(LocalSimGrid provides (if (look == null || mode == 0 || !on) null else grid), LocalInkGlass provides (look != null && inkTexture),
+                LocalMarkPictures provides (look != null && mode == 0), LocalPanelShade provides shade(look != null && mode == 0 && on, ink.palette.fg, ink.palette.bg)) {
+                CompositionLocalProvider(LocalHosted provides true) { Box(if (look != null) Modifier else Modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                    .then(if (on) Modifier.simFallback(mode, cell, ink.palette.fg, ink.palette.bg) else Modifier)) { content() } }
+            }
         }
         return
     }
@@ -186,6 +226,9 @@ fun TrueScreen(on: Boolean, modifier: Modifier = Modifier, inkTexture: Boolean =
             LocalPanelShade provides shade(mode == 0 && sim, ink.palette.fg, ink.palette.bg)) { content() }
     }
 }
+
+/** The pages are in the view of a [LegacyScreenHost]. */
+private val LocalHosted = staticCompositionLocalOf { false }
 
 @Composable
 private fun shade(on: Boolean, ink: Color, paper: Color): ((Color) -> Color)? =

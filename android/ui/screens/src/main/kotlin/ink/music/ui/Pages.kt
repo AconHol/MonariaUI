@@ -153,7 +153,7 @@ internal fun PageHeader(nav: Nav, title: String, sub: String? = null, big: Boole
     val canBack = if (me != null) remember(me) { nav.stack.indexOf(me) > 0 } else nav.stack.size > 1
     Row(Modifier.fillMaxWidth().height(if (big) 68.dp else 48.dp).padding(start = if (canBack) 6.dp else pad, end = 8.dp)
         .then(if (ink.isA && big) Modifier.drawDoubleRule(p.fg) else Modifier), verticalAlignment = Alignment.CenterVertically) {
-        if (canBack) Box(Modifier.size(38.dp).tap { nav.back() }, contentAlignment = Alignment.Center) { Icon(Ic.chevL) }
+        if (canBack) Box(Modifier.size(38.dp).fingerOnly().tap { nav.back() }, contentAlignment = Alignment.Center) { Icon(Ic.chevL) }
         Column(Modifier.weight(1f)) {
             sub?.let { Txt(it, 10.sp, color = p.mu, family = ink.headFont) }
             Txt(title, if (big) 23.sp else 17.sp, weight = FontWeight.Bold, family = ink.headFont, modifier = Modifier.lyricScroll())
@@ -561,11 +561,7 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
                         Box(Modifier.size(26.dp).background(p.fg), contentAlignment = Alignment.Center) { Icon(Ic.play, size = 14.dp, color = p.bg, style = IcStyle.Fill) }
                         Txt(tx("播放全部"), 14.sp, weight = FontWeight.Bold); Refresh(tracks.size, Modifier.weight(1f)) { Txt(txf("%d 首", it), 11.sp, color = p.mu) }
                         // (a chart and the day's songs have an order that says something)
-                        if (s.kind != PlaylistKind.TOPLIST && s.kind != PlaylistKind.DAILY && d.tracks.size > 1) Refresh(sort) { by ->
-                            Row(Modifier.height(38.dp).tap { nav.sortList = r.id }.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Txt(if (by == SongSort.DEFAULT) tx("排序") else sortName(by), 11.sp, color = p.mu); Icon(Ic.chevD, size = 14.dp, color = p.mu)
-                            }
-                        }
+                        if (s.kind != PlaylistKind.TOPLIST && s.kind != PlaylistKind.DAILY && d.tracks.size > 1) Refresh(sort) { by -> SortButton(by != SongSort.DEFAULT) { nav.sortList = r.id } }
                         if (s.kind == PlaylistKind.LIKED && Feature.HEART_MODE in features() && d.tracks.isNotEmpty()) Box(Modifier.size(38.dp).tap {
                             // heart mode: smart continuation seeded with the playing (or first) liked song
                             scope.launch {
@@ -1038,6 +1034,7 @@ fun LibraryPage(nav: Nav) {
             Row(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
                 val f = features()
                 listOfNotNull(Triple(Ic.folder, tx("本地音乐"), Route.Local), Triple(Ic.download, tx("下载"), Route.Downloads), Triple(Ic.clock, tx("最近播放"), Route.Recent),
+                    Triple(Ic.grains, tx("听歌时长"), Route.Listening),
                     Triple(Ic.list, tx("听歌排行"), Route.Ranking).takeIf { Feature.LISTEN_RANKING in f },
                     Triple(Ic.cloud, tx("我的云盘"), Route.Cloud).takeIf { Feature.CLOUD in f }).forEach { (icon, label, r) ->
                     Column(Modifier.weight(1f).tap { nav.go(r) }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {

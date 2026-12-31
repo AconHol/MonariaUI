@@ -12,7 +12,7 @@ import kotlinx.coroutines.sync.withLock
 @Singleton
 internal class LiveUserRepository @Inject constructor(
     private val session: SessionRuntime, private val listening: LocalListeningHistory, @BackendScope scope: CoroutineScope,
-    private val local: LocalPlaylists,
+    private val local: LocalPlaylists, private val record: LocalListeningRecord? = null,
 ) : UserRepository {
     private val likesLock = Mutex()
     private val localLikes = MutableStateFlow(emptySet<Long>())
@@ -29,7 +29,10 @@ internal class LiveUserRepository @Inject constructor(
             localLikes.value = if (liked) previous + trackId else previous - trackId
             var saved = false
             try {
-                local.change(snapshot, FAVORITES, listOf(trackId), liked).also { saved = it is Outcome.Success }
+                local.change(snapshot, FAVORITES, listOf(trackId), liked).also {
+                    saved = it is Outcome.Success
+                    if (saved && (trackId in previous) != liked) record?.heart(trackId, liked)
+                }
             } finally {
                 if (!saved) localLikes.value = previous
             }

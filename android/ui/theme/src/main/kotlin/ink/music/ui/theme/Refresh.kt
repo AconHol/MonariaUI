@@ -1,5 +1,6 @@
 package ink.music.ui.theme
 
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
@@ -479,21 +480,30 @@ private fun <K> SweepHost(key: K, mode: Mode, dir: NavDir, modifier: Modifier, o
     val bg = inkNow.palette.bg
     val drawingMode = animatingMode ?: mode
     val marked = LocalMarkPictures.current && !inkNow.inkOnImages
-    val panelFade = runtimeShaders && drawingMode == Mode.Slide && pages.size > 1 && marked
-    // before Android 13 with the true screen's marker (兼容渲染): no PanelFade shader (it recorded nothing, the page
+    val sliding = drawingMode == Mode.Slide && pages.size > 1 && marked
+    val screen = androidx.compose.ui.platform.LocalView.current
+    val glFade = if (glFadeFits(screen.width, screen.height)) rememberGlLayer(GlUse.Page) else null
+    val panelFade = sliding && (runtimeShaders || glFade != null)
+    // without shaders but with the true screen's marker (兼容渲染): no PanelFade shader (it recorded nothing, the page
     // stood still through the change); the new page comes in grain by grain over the old one instead of by alpha, its
     // grains exactly as they are, so its covers keep their colours
-    val grainSlide = !runtimeShaders && drawingMode == Mode.Slide && pages.size > 1 && marked
+    val grainSlide = sliding && !panelFade
     val hiddenCheck = androidx.compose.runtime.remember(freeze) { { freeze.busy && freeze.progress < 1f } }
     val shownAt by androidx.compose.runtime.rememberUpdatedState(if (drawingMode == Mode.Lcd) .35f else .5f)
     androidx.compose.foundation.layout.Box(modifier.clipToBounds().onGloballyPositioned { freeze.host = it.boundsInWindow() }.drawWithContent {
         val grain = 56.dp.toPx()   // outside record (see grainBand)
-        if (panelFade) {
+        if (panelFade && glFade == null) {
             recordPanelFade(contentLayer, progress, bg) { this@drawWithContent.drawContent() }
         } else {
             contentLayer.renderEffect = null
             contentLayer.blendMode = BlendMode.SrcOver
-            contentLayer.record { this@drawWithContent.drawContent() }
+            if (panelFade && glFade != null) contentLayer.record {
+                // (until there is a picture of both: the old page, the upper half)
+                glPanelFade(glFade, progress, bg, before = { clipRect(bottom = size.height) { this@drawWithContent.drawContent() } }) { this@drawWithContent.drawContent() }
+            } else {
+                glFade?.off()
+                contentLayer.record { this@drawWithContent.drawContent() }
+            }
         }
         val style = freeze.activeStyle ?: freezeStyle
         shot.compositingStrategy = freezeStrategy(freeze.busy, style, marked)
@@ -643,6 +653,7 @@ class PageSwap internal constructor(internal val layer: GraphicsLayer,
     internal val freeze = Freeze()
     internal var ink: InkStyle? = null
     internal var markedPictures = false
+    internal var glFade: GlLayer? = null
     private var job: kotlinx.coroutines.Job? = null
 
     internal val style: FreezeStyle? get() {
@@ -682,6 +693,8 @@ fun rememberPageSwap(): PageSwap {
     val ink = LocalInk.current
     s.ink = ink
     s.markedPictures = LocalMarkPictures.current && !ink.inkOnImages
+    val screen = androidx.compose.ui.platform.LocalView.current
+    s.glFade = if (glFadeFits(screen.width, screen.height)) rememberGlLayer(GlUse.Page) else null
     return s
 }
 
@@ -692,7 +705,21 @@ fun Modifier.pageSwap(swap: PageSwap): Modifier = onGloballyPositioned { swap.fr
     swap.content.record { this@drawWithContent.drawContent() }
     val st = swap.freeze.activeStyle ?: swap.style
     val old = swap.freeze.frozen
-    val fade = if (runtimeShaders && st == FreezeStyle.Fade && old != null && ink != null && swap.markedPictures) {
+    val fading = st == FreezeStyle.Fade && old != null && ink != null && swap.markedPictures
+    val gl = swap.glFade
+    if (!fading) gl?.off()
+    val fade = if (gl != null && fading && old != null && ink != null) {
+        swap.fade.renderEffect = null
+        swap.fade.blendMode = BlendMode.Src
+        swap.fade.record {
+            val h = size.height
+            glPanelFade(gl, swap.freeze.progress, ink.palette.bg, frozen = true, before = { drawImage(old, blendMode = BlendMode.Src) }) {
+                clipRect(bottom = h) { drawImage(old, blendMode = BlendMode.Src) }
+                translate(top = h) { drawLayer(swap.content) }
+            }
+        }
+        swap.fade
+    } else if (runtimeShaders && fading && old != null && ink != null) {
         val h = size.height
         recordPanelFade(swap.fade, swap.freeze.progress, ink.palette.bg, frozen = true) {
             clipRect(bottom = h) { drawImage(old, blendMode = BlendMode.Src) }
@@ -1144,10 +1171,18 @@ private fun sharedMorph(hasParts: Boolean, hasMotion: Boolean): android.graphics
     return made
 }
 
+/** The same shaders for OpenGL (Android 10 to 12, see GlEffects). */
+private val glMorphs = java.util.concurrent.atomic.AtomicReferenceArray<String>(4)
+private fun glMorph(hasParts: Boolean, hasMotion: Boolean): String {
+    val i = (if (hasParts) 1 else 0) + (if (hasMotion) 2 else 0)
+    return glMorphs.get(i) ?: MorphShaders.buildSksl(hasParts, hasMotion).also { glMorphs.set(i, it) }
+}
+
 private val grainFadeCache = HashMap<String, androidx.compose.ui.graphics.RenderEffect>()
 
 /** Compiles the ink morph's shaders ahead, off the main thread (the first morph would otherwise stutter). */
 suspend fun warmInkMorph() {
+    if (glEffects) { kotlinx.coroutines.delay(300); for (v in MorphShaders.Variant.entries) warmGl(glMorph(v.hasParts, v.hasMotion)); return }
     if (!runtimeShaders || morphFailed) return
     val shaders = MorphApi33.shaders
     if (shaders.all { it != null }) return
@@ -1293,10 +1328,16 @@ internal class MorphPartNode(picture: Boolean, var handle: MorphPart?) : Modifie
  * edge, and thins fastest; how far: [InkMorphTuning.spread]). With 墨迹随方位 the grains travel the way the phone is
  * held, worked out afresh every frame from the sensors (no steps); lying back they sink into the paper in
  * perspective, each grain to its own depth about its own element's middle, fading and losing focus with it, and the
- * new ink comes down from above the paper once the old has begun to go. Android 13+, else a cross-fade.
+ * new ink comes down from above the paper once the old has begun to go. (Android 10 to 12: the same shader by OpenGL,
+ * see [GlLayer]; older: grain by grain where it stands.)
  */
 internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: Boolean = false, boxed: Boolean = false, reMarkPictures: Boolean = true, grainScale: Float = 1f, t: () -> Float): Modifier = composed {
     val host = androidx.compose.runtime.remember { MorphHost() }
+    val gl = if (glEffects) rememberGlLayer() else null
+    val shaded = gl != null || runtimeShaders && !morphFailed
+    // (state of its own, so that a step of the change is not a reason to draw the content again)
+    val asked = if (gl != null) androidx.compose.runtime.rememberUpdatedState(t) else null
+    val changing = if (asked == null) null else remember(leaving, picture) { androidx.compose.runtime.derivedStateOf { asked.value().let { it > 0f && !morphGone(leaving, it, picture) } } }
     // the pictures in the layer keep their colours while it changes: a picture marks itself (noToner), but while the
     // layer is drawn through its effect that mark stays in the layer, and the layer laid over opaque paper (a page
     // coming in, a list on its own paper) came out at full alpha, unmarked: the cover went gray for the length of the
@@ -1317,7 +1358,7 @@ internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: 
             drawContent()
             if (host.hasPictures) {
                 val v = t()
-                if (v > 0f && v < 1f && (!morphGone(leaving, v, picture) || !runtimeShaders || morphFailed)) {
+                if (v > 0f && v < 1f && (!morphGone(leaving, v, picture) || !shaded)) {
                     markPictureParts(host) { this@drawWithContent.drawContent() }
                 }
             }
@@ -1326,9 +1367,9 @@ internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: 
         val v = t()
         host.t = v; host.leaving = leaving
         val motion = DeviceMotion.inkFollows
-        if (runtimeShaders && !morphFailed) {
-            if (v <= 0f) { renderEffect = null; alpha = 1f; return@graphicsLayer }
-            if (morphGone(leaving, v, picture)) { renderEffect = null; alpha = 0f; return@graphicsLayer }
+        if (shaded) {
+            if (v <= 0f) { if (gl != null) gl.off() else renderEffect = null; alpha = 1f; return@graphicsLayer }
+            if (morphGone(leaving, v, picture)) { if (gl != null) gl.off() else renderEffect = null; alpha = 0f; return@graphicsLayer }
             alpha = 1f
             val padPx = pad.toPx()
             val w = (size.width - 2 * padPx).coerceAtLeast(1f); val h = (size.height - 2 * padPx).coerceAtLeast(1f)
@@ -1400,8 +1441,8 @@ internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: 
                     maxPartMargin = maxOf(maxPartMargin, pm)
                 }
             }
-            val sh33 = sharedMorph(parts > 0, motion)
-            if (sh33 == null) {
+            val sh33 = if (gl == null) sharedMorph(parts > 0, motion) else null
+            if (gl == null && sh33 == null) {
                 // (grain by grain all the same, see LegacyGrain below)
                 alpha = 1f
                 val r = (4.2f * v * v + 1.8f * v) * density
@@ -1409,14 +1450,13 @@ internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: 
                 return@graphicsLayer
             }
             // Each effect snapshots its shared shader's uniforms. A variant with no parts has no arrays to upload.
-            applyMorphUniforms(
-                sh33, size.width, size.height, padPx, density, v, leaving, spread, parts,
+            fun setUp(sh: ShaderInputs) = applyMorphUniforms(
+                sh, size.width, size.height, padPx, density, v, leaving, spread, parts,
                 tt, t085, sink, lift, amp, defocus, fallX, fallY, pushX, pushY,
                 host.boxes, host.spreads, host.margins, minX, minY, maxX, maxY, maxPartMargin + 1f,
                 hasMotion = motion, grainScale = grainScale, picture = picture,
             )
             val drift = if (motion) amp * 1.3f * kotlin.math.hypot(fallX, fallY) + kotlin.math.hypot(pushX, pushY) else 0f
-            val fx = android.graphics.RenderEffect.createRuntimeShaderEffect(sh33, "content")
             // text through the lyric blur; a picture only lightly (a strong blur over a large area reads as a fade),
             // more as it sinks into the paper lying back (out of focus with depth)
             val textRadius = (4.2f * v * v + 1.8f * v) * density
@@ -1424,8 +1464,12 @@ internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: 
                 minOf(textRadius, (1.6f + 2.6f * maxOf(0f, flat - .15f) * lvl.coerceAtMost(1.5f)) * density)
             } else textRadius
             val blurReach = blurReach(radius)
-            renderEffect = (if (radius < .3f) fx else android.graphics.RenderEffect.createChainEffect(fx,
-                android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.DECAL))).asComposeRenderEffect()
+            if (sh33 != null) {
+                setUp(AgslInputs(sh33))
+                val fx = android.graphics.RenderEffect.createRuntimeShaderEffect(sh33, "content")
+                renderEffect = (if (radius < .3f) fx else android.graphics.RenderEffect.createChainEffect(fx,
+                    android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.DECAL))).asComposeRenderEffect()
+            }
             // Drawn over only as much round the layer as its ink can reach: a runtime shader can draw where its content
             // has nothing, so its effect was worked out over the whole page (the canvas's clip) every frame, for every
             // layer changing at once. The layer itself is as it always was; only where its effect is worked out ends.
@@ -1451,6 +1495,14 @@ internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: 
                 l = kotlin.math.min(l, bl - e); tp = kotlin.math.min(tp, bt - e); r = kotlin.math.max(r, br + e); b = kotlin.math.max(b, bb + e)
             }
             val m = 2f * density
+            if (gl != null) {
+                // (a picture of its own: no larger than what is on the screen, with room for it to have moved meanwhile)
+                val room = 48f * density
+                val seen = lc?.takeIf { it.isAttached }?.let { c -> runCatching { c.localBoundingBoxOf(c.findRootCoordinates(), false) }.getOrNull() }
+                if (seen != null) { l = maxOf(l, seen.left - room); tp = maxOf(tp, seen.top - room); r = minOf(r, seen.right + room); b = minOf(b, seen.bottom + room) }
+                gl.through(glMorph(parts > 0, motion), if (radius < .3f) 0f else radius, wholeBox(l - m, tp - m, maxOf(l, r) + m, maxOf(tp, b) + m), lively = true, fill = ::setUp)
+                return@graphicsLayer
+            }
             shape = OutsetRect(l - m, tp - m, r + m, b + m)
             clip = true
         } else {
@@ -1464,14 +1516,22 @@ internal fun Modifier.inkMorph(leaving: Boolean, picture: Boolean = false, far: 
     }.drawWithContent {
         // [t] itself is asked, so every step of the change is drawn (host.t is no state: the grains stood still, and
         // whatever drew this again half-way left that moment's mask in place after the change)
-        if (runtimeShaders && !morphFailed) drawContent() else inGrains(t(), leaving, grainScale)
+        if (gl != null) {
+            if (changing?.value != true) drawContent()
+            else with(gl) {
+                take { this@drawWithContent.drawContent() }
+                // Its first picture takes a moment: until then the older way, grain by grain, as is what has no room for one;
+                // what comes in is still nothing in that moment (its grains there already would go out again).
+                if (has) show()
+                else { val v = asked?.value?.invoke() ?: 0f; if (leaving || v < .5f || !coming) inGrains(v, leaving, grainScale) }
+            }
+        } else if (runtimeShaders && !morphFailed) drawContent() else inGrains(t(), leaving, grainScale)
     }.padding(pad)
 }
 
-@androidx.annotation.RequiresApi(33)
 @androidx.annotation.VisibleForTesting
 fun applyMorphUniforms(
-    sh: android.graphics.RuntimeShader,
+    sh: ShaderInputs,
     width: Float,
     height: Float,
     padPx: Float,

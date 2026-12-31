@@ -75,3 +75,29 @@ internal fun BackupRows() {
     }
     Refresh(message) { if (it.isNotEmpty()) Txt(it,12.sp,maxLines = 3) }
 }
+
+/** The listening record in a file of its own: it belongs to no account, and not everyone has the local one. */
+@Composable
+internal fun RecordRows() {
+    val record = LocalBackend.current.record
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    fun run(done: String, failed: String, work: suspend () -> Outcome<Unit>) {
+        if (busy) return
+        busy = true
+        message = tx("正在处理…")
+        scope.launch { try { message = if (work() is Outcome.Success) done else failed } finally { busy = false } }
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        if (it != null) run(tx("备份已导出"),tx("备份导出失败")) { record.export(it.toString()) }
+    }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) run(tx("备份已恢复"),tx("备份无效或恢复失败")) { record.restore(it.toString()) }
+    }
+    Column {
+        SettingRow(tx("导出听歌记录"),enabled = !busy) { message = ""; save.launch("Monaria-listening.json") }
+        SettingRow(tx("恢复听歌记录"),enabled = !busy) { message = ""; open.launch(arrayOf("*/*")) }
+        Refresh(message) { if (it.isNotEmpty()) Txt(it,12.sp,maxLines = 3) }
+    }
+}

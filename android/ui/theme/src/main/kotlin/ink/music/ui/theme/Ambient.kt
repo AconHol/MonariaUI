@@ -265,9 +265,13 @@ private class Pulse {
 fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, holes: Boolean = true, gain: Float = 1f) {
     val ink = LocalInk.current
     // a shader (Android 13+): without one there is nothing to draw, so nothing is held either (not even the audio tap)
-    val shader = (if (runtimeShaders) remember { runCatching { android.graphics.RuntimeShader(WASH) }.getOrNull() } else null) ?: return
-    val host = LocalWashHost.current.takeIf { holes && LocalMarkPictures.current }
-    val pass = remember(host != null) { if (host != null) runCatching { android.graphics.RuntimeShader(WASH_FX) }.getOrNull() else null }
+    val shader = if (runtimeShaders) remember { runCatching { android.graphics.RuntimeShader(WASH) }.getOrNull() } else null
+    // (Android 10 to 12: the same, by OpenGL)
+    val gl = if (glEffects) rememberGlPicture() else null
+    val clock = remember(gl) { GlClock() }
+    if (shader == null && gl == null) return
+    val host = LocalWashHost.current.takeIf { shader != null && holes && LocalMarkPictures.current }
+    val pass = if (host != null) remember { runCatching { android.graphics.RuntimeShader(WASH_FX) }.getOrNull() } else null
     val handed = host != null && pass != null
     DisposableEffect(holes, handed) {
         AudioPulse.hold(); if (holes && !handed) PictureRects.active = true
@@ -278,7 +282,7 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
     }
     val pulse = remember { Pulse() }
     val tick = remember { mutableLongStateOf(0L) }
-    val brush = remember(shader) { ShaderBrush(shader) }
+    val brush = if (shader != null) remember(shader) { ShaderBrush(shader) } else null
     // where this canvas is in the window: the pictures' rects are in window coordinates
     val origin = remember { floatArrayOf(0f, 0f) }
     val holePath = remember { androidx.compose.ui.graphics.Path() }
@@ -288,19 +292,21 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
     val d95 = 95.0f * dens
     val cell = if (ink.isC) simCell().toFloat() else 0f
     val glass = LocalInkGlass.current
-    LaunchedEffect(playing, ink.eink) {
+    LaunchedEffect(playing, ink.eink, clock) {
         if (ink.eink) return@LaunchedEffect
         pulse.last = 0L
         while (true) {
-            val more = withFrameNanos { now -> pulse.step(now, playing, dens).also { tick.longValue = now } }
+            val more = withFrameNanos { now -> pulse.step(now, playing, dens).also { if (!clock.ask()) tick.longValue = now } }
             if (!more) { tick.longValue++; break }
         }
     }
-    /** This frame's wash into [sh], for a screen [w] x [h]: how far in it reaches (0: no wash now). */
-    fun setUp(sh: android.graphics.RuntimeShader, w: Float, h: Float): Float {
+    /** How far in it reaches now (0: no wash). */
+    fun depthNow() = if (level.coerceAtMost(2f) * pulse.on <= .01f) 0f else (18f + 22f * pulse.lev + 46f * pulse.env) * dens * (.6f + .4f * level.coerceIn(.25f, 2f))
+    /** This frame's wash into [sh], for a screen [w] x [h]: how far in it reaches. */
+    fun setUp(sh: ShaderInputs, w: Float, h: Float): Float {
         val lv = level.coerceAtMost(2f) * pulse.on
-        if (lv <= .01f) return 0f
-        val depth = (18f + 22f * pulse.lev + 46f * pulse.env) * dens * (.6f + .4f * level.coerceIn(.25f, 2f))
+        val depth = depthNow()
+        if (depth <= 0f) return 0f
         sh.setFloatUniform("size", w, h)
         sh.setFloatUniform("k9", k9)
         sh.setFloatUniform("cell", cell)
@@ -319,7 +325,7 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
         // values it was made with); reading the tick there redraws them as the wash moves
         val build: (Float, Float) -> androidx.compose.ui.graphics.RenderEffect? = { w, h ->
             tick.longValue
-            if (setUp(pass!!, w, h) > 0f) android.graphics.RenderEffect.createRuntimeShaderEffect(pass, "content").asComposeRenderEffect() else null
+            if (setUp(AgslInputs(pass!!), w, h) > 0f) android.graphics.RenderEffect.createRuntimeShaderEffect(pass, "content").asComposeRenderEffect() else null
         }
         androidx.compose.runtime.SideEffect { host!!.build = build }
         return
@@ -328,7 +334,15 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
         tick.longValue
         val ver = PictureRects.version.intValue
         val w = size.width; val h = size.height
-        val depth = setUp(shader, w, h)
+        val depth = depthNow()
+        if (shader != null) setUp(AgslInputs(shader), w, h)
+        else if (gl != null) {
+            val ask = {
+                if (depthNow() <= 0f) gl.clear()
+                else gl.draw(WASH, wholeBox(0f, 0f, w, h), if (glass || cell > 0f) 1f else 2f, rim = { depthNow() * 1.6f + 1f }) { setUp(it, w, h) }
+            }
+            clock.now = ask; ask()
+        }
         if (depth <= 0f) return@Canvas
         val b = min(depth * 1.6f + 2f, min(w, h) / 2f)
         val ox = origin[0]; val oy = origin[1]
@@ -353,6 +367,14 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
         }
         // only the bands along the edges are drawn (the shader never reaches further in than 1.6 depths)
         fun drawBands() {
+            if (brush == null) {
+                // (OpenGL's picture, the same four bands of it)
+                if (gl != null) with(gl) {
+                    clipRect(0f, 0f, w, b) { over(multiplyBlend) }; clipRect(0f, h - b, w, h) { over(multiplyBlend) }
+                    clipRect(0f, b, b, h - b) { over(multiplyBlend) }; clipRect(w - b, b, w, h - b) { over(multiplyBlend) }
+                }
+                return
+            }
             drawRect(brush, Offset.Zero, androidx.compose.ui.geometry.Size(w, b), blendMode = multiplyBlend)
             drawRect(brush, Offset(0f, h - b), androidx.compose.ui.geometry.Size(w, b), blendMode = multiplyBlend)
             drawRect(brush, Offset(0f, b), androidx.compose.ui.geometry.Size(b, h - 2 * b), blendMode = multiplyBlend)
@@ -519,6 +541,7 @@ object AmbientShaders {
     const val washSksl = WASH
     const val washPassSksl = WASH_FX
     const val coronaSksl = CORONA
+    const val sweepSksl = SWEEP
 }
 
 /**
@@ -542,7 +565,10 @@ fun CoverDust(frame: Rect, playing: Boolean, level: Float = 1f, modifier: Modifi
     val brush = remember(shader) { shader?.let { ShaderBrush(it) } }
     // the marker pass (see the shader's pass): a second instance, its uniforms set alike
     val markShader = if (runtimeShaders) remember { runCatching { android.graphics.RuntimeShader(CORONA) }.getOrNull() } else null
-    val legacy = remember { if (shader == null) LegacyCorona() else null }
+    // (Android 10 to 12: the same shader, by OpenGL)
+    val gl = if (glEffects) rememberGlPicture() else null
+    val clock = remember(gl) { GlClock() }
+    val legacy = remember(gl != null) { if (shader == null && gl == null) LegacyCorona() else null }
     val laneColours = remember { LaneColours() }
     val markBrush = remember(markShader) { markShader?.let { ShaderBrush(it) } }
     val st = remember { CoverCoronaMotion() }
@@ -563,39 +589,90 @@ fun CoverDust(frame: Rect, playing: Boolean, level: Float = 1f, modifier: Modifi
         covers[1] = cover
         mix.snapTo(0f); mix.animateTo(1f, androidx.compose.animation.core.tween(700))
     }
-    LaunchedEffect(playing, frame, ink.eink) {
+    LaunchedEffect(playing, frame, ink.eink, clock) {
         if (ink.eink || frame.isEmpty) return@LaunchedEffect
         st.last = 0L
         while (true) {
-            val more = withFrameNanos { now -> st.step(now, playing, dens).also { tick.longValue = now } }
+            val more = withFrameNanos { now -> st.step(now, playing, dens).also { if (!clock.ask()) tick.longValue = now } }
             if (!more) { tick.longValue++; break }
         }
     }
-    Canvas(modifier) {
-        tick.longValue
-        val lv = level * st.density
-        if (lv <= .01f || frame.isEmpty) { legacy?.reset(); return@Canvas }
+    /** This moment's grains, [lv] strong. */
+    fun now(lv: Float): CoronaFrame {
         val reach = (28f + 18f * level.coerceAtMost(2f)) * dens
         val cell = max(1f, kotlin.math.round(dens * .75f))
-        val a = covers[0]; val b = covers[1]
-        val marking = mark && a != null && b != null && markShader != null && markBrush != null
         val lanes = max(8f, kotlin.math.round(6.2831853f * (frame.width / 2f) / (cell * 1.6f)))
-        // The grains rise toward the viewer, most when the phone lies back. Their spacing starts on the cover plane.
-        val gk = max(st.rise, 0.01f) / reach
-        val pitch = cell * 1.6f
-        val twoPiOverLanes = 6.2831853f / lanes
-        val baseDens = 1.5f * lv.coerceAtMost(1.6f) * (0.85f + 0.3f * st.loud)
-        val bg = ink.palette.bg
-        if (legacy != null || shader == null || brush == null) {
+        // drawn past the cover's own box only as far as the grains get (every pixel of it runs the shader), and further
+        // on the side the tilt and the jolt carry them to (the shader's shift at its far end, k = 1.6).
+        val m = reach * 1.05f
+        val dx = st.leanX * reach * 1.84f + st.pushX * dens * 1.6f
+        val dy = st.leanY * reach * 1.84f + st.pushY * dens * 1.6f
+        return CoronaFrame(
+            reach, cell, lanes,
+            // The grains rise toward the viewer, most when the phone lies back. Their spacing starts on the cover plane.
+            gk = max(st.rise, 0.01f) / reach,
+            baseDens = 1.5f * lv.coerceAtMost(1.6f) * (0.85f + 0.3f * st.loud),
+            a = covers[0], b = covers[1],
+            box = Rect(frame.left - m - max(0f, -dx), frame.top - m - max(0f, -dy), frame.right + m + max(0f, dx), frame.bottom + m + max(0f, dy)),
+        )
+    }
+    fun marking() = mark && covers[0] != null && covers[1] != null && (gl != null || markShader != null && markBrush != null)
+    val bg = ink.palette.bg
+    fun setUp(sh: ShaderInputs, f: CoronaFrame, pass: Float) {
+        sh.setFloatUniform("frame", frame.left, frame.top, frame.right, frame.bottom)
+        sh.setFloatUniform("boxGeo", (frame.left + frame.right) * 0.5f, (frame.top + frame.bottom) * 0.5f, (frame.right - frame.left) * 0.5f, (frame.bottom - frame.top) * 0.5f)
+        sh.setFloatUniform("pre", f.gk, f.cell * 1.6f, 6.2831853f / f.lanes, f.baseDens)
+        sh.setFloatUniform("cell", f.cell)
+        sh.setFloatUniform("time", st.time)
+        sh.setFloatUniform("reach", f.reach)
+        sh.setFloatUniform("bloom", st.bloom)
+        // (one lane per 1.6 grains round the middle of a side: the shader's lattice pitch)
+        sh.setFloatUniform("lanes", f.lanes)
+        sh.setFloatUniform("lean", st.leanX * f.reach, st.leanY * f.reach)
+        sh.setFloatUniform("push", st.pushX * dens, st.pushY * dens)
+        sh.setColorUniform("tint", ink.palette.fg.toArgb())
+        // the paper as the panel shows it (the toner pass's white: a touch darker, a hint cooler), for the grains to
+        // sit in without a halo
+        sh.setColorUniform("paper", androidx.compose.ui.graphics.Color(bg.red * .93f + .012f, bg.green * .93f + .012f, bg.blue * .93f + .02f).toArgb())
+        sh.setColorUniform("bg", bg.copy(alpha = 1f).toArgb())
+        sh.setFloatUniform("mark", if (marking()) 1f else 0f)
+        if (f.a != null && f.b != null) {
+            sh.setPicture("coverA", inputs.get(0, f.a, frame)); sh.setPicture("coverB", inputs.get(1, f.b, frame))
+            sh.setFloatUniform("hasCover", 1f); sh.setFloatUniform("mixAB", mix.value)
+        } else {
+            sh.setPicture("coverA", inputs.none); sh.setPicture("coverB", inputs.none)
+            sh.setFloatUniform("hasCover", 0f); sh.setFloatUniform("mixAB", 1f)
+        }
+        sh.setFloatUniform("pass", pass)
+        sh.setFloatUniform("seamless", if (seamless) 1f else 0f)
+    }
+    Canvas(modifier) {
+        tick.longValue
+        if (gl != null) {
+            // Android 10 to 12: from here on the clock asks for the pictures (see GlClock)
+            val ask = {
+                val lv = level * st.density
+                if (lv <= .01f || frame.isEmpty) gl.clear()
+                else now(lv).let { f -> gl.draw(CORONA, wholeBox(f.box.left, f.box.top, f.box.right, f.box.bottom)) { setUp(it, f, 0f) } }
+            }
+            clock.now = ask; ask()
+            // (the marker by blending: a grain there is whole, or too faint to carry it)
+            clipRect(frame.left, frame.top, frame.right, frame.bottom, ClipOp.Difference) { with(gl) { show(); if (marking()) showMark() } }
+            return@Canvas
+        }
+        val lv = level * st.density
+        if (lv <= .01f || frame.isEmpty) { legacy?.reset(); return@Canvas }
+        val f = now(lv)
+        if (legacy != null) {
             // before Android 13: the same grains, on the CPU
-            val lc = legacy ?: return@Canvas
+            val lc = legacy
             val paper = panelPaper(bg)
             val tint = ink.palette.fg.toArgb()
-            val n = lanes.toInt()
-            val colours = if (a != null && b != null) laneColours.get(n, a, b, mix.value, frame, tint, paper) else null
+            val n = f.lanes.toInt()
+            val colours = if (f.a != null && f.b != null) laneColours.get(n, f.a, f.b, mix.value, frame, tint, paper) else null
             val marks = mark && colours != null
-            lc.request(LegacyCorona.Params(frame.left, frame.top, frame.right, frame.bottom, 0f, cell, reach, n, gk, baseDens,
-                st.time, st.bloom, st.leanX * reach, st.leanY * reach, st.pushX * dens, st.pushY * dens, colours, tint, paper, marks))
+            lc.request(LegacyCorona.Params(frame.left, frame.top, frame.right, frame.bottom, 0f, f.cell, f.reach, n, f.gk, f.baseDens,
+                st.time, st.bloom, st.leanX * f.reach, st.leanY * f.reach, st.pushX * dens, st.pushY * dens, colours, tint, paper, marks))
             lc.draw(this)
             if (marks) drawIntoCanvas { c ->
                 val r = lc.bounds()
@@ -603,55 +680,24 @@ fun CoverDust(frame: Rect, playing: Boolean, level: Float = 1f, modifier: Modifi
             }
             return@Canvas
         }
-        fun setUp(sh: android.graphics.RuntimeShader, pass: Float) {
-            sh.setFloatUniform("frame", frame.left, frame.top, frame.right, frame.bottom)
-            sh.setFloatUniform("boxGeo", (frame.left + frame.right) * 0.5f, (frame.top + frame.bottom) * 0.5f, (frame.right - frame.left) * 0.5f, (frame.bottom - frame.top) * 0.5f)
-            sh.setFloatUniform("pre", gk, pitch, twoPiOverLanes, baseDens)
-            sh.setFloatUniform("cell", cell)
-            sh.setFloatUniform("time", st.time)
-            sh.setFloatUniform("reach", reach)
-            sh.setFloatUniform("bloom", st.bloom)
-            // (one lane per 1.6 grains round the middle of a side: the shader's lattice pitch)
-            sh.setFloatUniform("lanes", lanes)
-            sh.setFloatUniform("lean", st.leanX * reach, st.leanY * reach)
-            sh.setFloatUniform("push", st.pushX * dens, st.pushY * dens)
-            sh.setColorUniform("tint", ink.palette.fg.toArgb())
-            // the paper as the panel shows it (the toner pass's white: a touch darker, a hint cooler), for the grains to
-            // sit in without a halo
-            sh.setColorUniform("paper", androidx.compose.ui.graphics.Color(bg.red * .93f + .012f, bg.green * .93f + .012f, bg.blue * .93f + .02f).toArgb())
-            sh.setColorUniform("bg", bg.copy(alpha = 1f).toArgb())
-            sh.setFloatUniform("mark", if (marking) 1f else 0f)
-            if (a != null && b != null) {
-                sh.setInputShader("coverA", inputs.get(0, a, frame)); sh.setInputShader("coverB", inputs.get(1, b, frame))
-                sh.setFloatUniform("hasCover", 1f); sh.setFloatUniform("mixAB", mix.value)
-            } else {
-                sh.setInputShader("coverA", inputs.none); sh.setInputShader("coverB", inputs.none)
-                sh.setFloatUniform("hasCover", 0f); sh.setFloatUniform("mixAB", 1f)
-            }
-            sh.setFloatUniform("pass", pass)
-            sh.setFloatUniform("seamless", if (seamless) 1f else 0f)
-        }
-        // drawn past the cover's own box only as far as the grains get (every pixel of it runs the shader), and further
-        // on the side the tilt and the jolt carry them to (the shader's shift at its far end, k = 1.6).
         // Clip out the cover to draw the four strips with one outer rectangle. Separate antialiased rectangles
         // leave seams where the strips meet on fractional pixels.
-        val m = reach * 1.05f
-        val dx = st.leanX * reach * 1.84f + st.pushX * dens * 1.6f
-        val dy = st.leanY * reach * 1.84f + st.pushY * dens * 1.6f
-        val l = frame.left - m - max(0f, -dx); val t = frame.top - m - max(0f, -dy)
-        val r = frame.right + m + max(0f, dx); val bt = frame.bottom + m + max(0f, dy)
-        val topLeft = Offset(l, t)
-        val extent = androidx.compose.ui.geometry.Size(r - l, bt - t)
         clipRect(frame.left, frame.top, frame.right, frame.bottom, ClipOp.Difference) {
-            setUp(shader, 0f)
-            drawRect(brush, topLeft, extent)
-            if (marking) {
-                setUp(markShader, 1f)
-                drawRect(markBrush, topLeft, extent, blendMode = BlendMode.DstIn)
+            if (shader != null && brush != null) {
+                setUp(AgslInputs(shader), f, 0f)
+                drawRect(brush, f.box.topLeft, f.box.size)
+                if (marking() && markShader != null && markBrush != null) {
+                    setUp(AgslInputs(markShader), f, 1f)
+                    drawRect(markBrush, f.box.topLeft, f.box.size, blendMode = BlendMode.DstIn)
+                }
             }
         }
     }
 }
+
+/** One frame of the corona: how far the grains get, how large they are, in how many lanes, how near they come, how many; the covers; the box round it all. */
+private class CoronaFrame(val reach: Float, val cell: Float, val lanes: Float, val gk: Float, val baseDens: Float,
+    val a: android.graphics.Bitmap?, val b: android.graphics.Bitmap?, val box: Rect)
 
 private val legacyMarkPaint by lazy(LazyThreadSafetyMode.NONE) {
     androidx.compose.ui.graphics.Paint().apply { blendMode = BlendMode.DstOut; alpha = 1f / 255f }
@@ -703,12 +749,18 @@ private class LaneColours {
 
 /** The corona's two cover inputs, made again only when the bitmap or the frame changes (not every frame). */
 private class CoverInputs {
-    val none: android.graphics.Shader = android.graphics.LinearGradient(0f, 0f, 1f, 0f, 0, 0, android.graphics.Shader.TileMode.CLAMP)
+    val none = ShaderPicture(android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)) {
+        android.graphics.LinearGradient(0f, 0f, 1f, 0f, 0, 0, android.graphics.Shader.TileMode.CLAMP)
+    }
     private val bmp = arrayOfNulls<android.graphics.Bitmap>(2)
     private val box = arrayOfNulls<Rect>(2)
-    private val made = arrayOfNulls<android.graphics.Shader>(2)
-    fun get(i: Int, b: android.graphics.Bitmap, frame: Rect): android.graphics.Shader {
-        if (bmp[i] !== b || box[i] != frame || made[i] == null) { made[i] = coverShader(b, frame); bmp[i] = b; box[i] = frame }
+    private val made = arrayOfNulls<ShaderPicture>(2)
+    fun get(i: Int, b: android.graphics.Bitmap, frame: Rect): ShaderPicture {
+        if (bmp[i] !== b || box[i] != frame || made[i] == null) {
+            val sx = b.width / frame.width; val sy = b.height / frame.height
+            made[i] = ShaderPicture(b, sx, sy, -frame.left * sx, -frame.top * sy) { coverShader(b, frame) }
+            bmp[i] = b; box[i] = frame
+        }
         return made[i]!!
     }
 }
@@ -1863,6 +1915,7 @@ class BufferSweep internal constructor() {
     private val made by lazy { runCatching { android.graphics.RuntimeShader(SWEEP) }.getOrNull() }
     internal val shader: android.graphics.RuntimeShader? get() = if (runtimeShaders) made else null
     internal val brush: ShaderBrush? by lazy { shader?.let { ShaderBrush(it) } }
+    internal var gl: GlPicture? = null
 }
 
 private const val SWEEP_W = .15f      // the band's length along the bar, as a share of it (about two of these show)
@@ -1873,6 +1926,7 @@ private const val SWEEP_MS = 1150f    // one pass
 fun rememberBufferSweep(on: Boolean): BufferSweep {
     val ink = LocalInk.current
     val s = remember { BufferSweep() }
+    s.gl = if (glEffects) rememberGlPicture() else null
     val run = on && !ink.instant
     LaunchedEffect(run) {
         if (!run && s.level <= 0f) return@LaunchedEffect
@@ -1904,11 +1958,19 @@ fun DrawScope.drawInkSweep(s: BufferSweep, y: Float, color: Color, thick: Float 
     val sh = s.shader; val brush = s.brush
     // only along the bar itself: it comes in at the left end and goes out at the right one
     clipRect(0f, y - thick - 2f, size.width, y + thick + 2f) {
-        if (sh != null && brush != null) {
-            sh.setFloatUniform("y0", y); sh.setFloatUniform("x", cx); sh.setFloatUniform("wid", wid)
-            sh.setFloatUniform("thick", thick); sh.setFloatUniform("level", lv)
-            sh.setFloatUniform("cell", max(1f, kotlin.math.round(density * .75f)))
-            sh.setColorUniform("ink", color.toArgb())
+        fun setUp(i: ShaderInputs) {
+            i.setFloatUniform("y0", y); i.setFloatUniform("x", cx); i.setFloatUniform("wid", wid)
+            i.setFloatUniform("thick", thick); i.setFloatUniform("level", lv)
+            i.setFloatUniform("cell", max(1f, kotlin.math.round(density * .75f)))
+            i.setColorUniform("ink", color.toArgb())
+        }
+        val gl = s.gl
+        if (gl != null) {
+            val l = max(0f, cx - wid * 2.2f)
+            gl.draw(SWEEP, wholeBox(l, y - thick - 2f, min(size.width, l + wid * 4.4f), y + thick + 2f), fill = ::setUp)
+            with(gl) { show() }
+        } else if (sh != null && brush != null) {
+            setUp(AgslInputs(sh))
             drawRect(brush, Offset(max(0f, cx - wid * 2.2f), y - thick - 2f), androidx.compose.ui.geometry.Size(wid * 4.4f, thick * 2f + 4f))
         } else {
             // before Android 13: a soft band of ink on the line

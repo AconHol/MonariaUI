@@ -73,6 +73,28 @@ half4 main(float2 p) {
 
 private val panelFadeShader by lazy(LazyThreadSafetyMode.NONE) { RuntimeShader(PANEL_FADE_SKSL) }
 
+/**
+ * The same by OpenGL (Android 10 to 12, see GlEffects): [pages] draws both halves, [before] what shows until there is a
+ * picture of them.
+ */
+@androidx.annotation.RequiresApi(29)
+internal fun DrawScope.glPanelFade(gl: GlLayer, progress: Float, paper: Color, frozen: Boolean = false, before: DrawScope.() -> Unit, pages: DrawScope.() -> Unit) {
+    val w = size.width; val height = size.height.toInt().toFloat()
+    with(gl) {
+        take(tall = 2, pages)
+        through(PANEL_FADE_SKSL, 0f, wholeBox(0f, 0f, w, height)) {
+            it.setFloatUniform("height", height)
+            it.setFloatUniform("progress", progress)
+            it.setFloatUniform("frozen", if (frozen) 1f else 0f)
+            it.setColorUniform("paper", paper.toArgb())
+        }
+        if (has) show() else before()
+    }
+}
+
+/** Whether two pages on a screen of [w] x [h] px are few enough pixels for that. */
+internal fun glFadeFits(w: Int, h: Int) = glEffects && w > 0 && h > 0 && (w + 4L) * (2L * h + 8) <= GlStage.MOST
+
 internal fun DrawScope.recordPanelFade(
     layer: GraphicsLayer,
     progress: Float,

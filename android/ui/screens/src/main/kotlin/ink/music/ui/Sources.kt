@@ -145,12 +145,7 @@ fun LocalPage(nav: Nav) {
                                 Txt(txf("播放全部 · %d 首", count), 13.sp, weight = FontWeight.SemiBold)
                             }
                         }
-                        Refresh(sort) { by ->
-                            Row(Modifier.tap { nav.sheetSort = true }.padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Txt(sortName(by), 12.sp, color = p.mu); Icon(Ic.chevD, size = 14.dp, color = p.mu)
-                            }
-                        }
+                        Refresh(sort) { by -> SortButton(true, sortName(by)) { nav.sheetSort = true } }
                     }
                 }
                 if (tracks.size >= FILTER_FROM) stickyHeader { Box(Modifier.fillMaxWidth().background(p.bg)) { FilterField(filter) { filter = it } } }

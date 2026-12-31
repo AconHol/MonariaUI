@@ -329,8 +329,11 @@ data class PlaybackState(
     val sleepMode: Boolean = false,       // v15：定时关闭选了“睡眠”（静止检测）
     val upNext: List<Int>? = null,        // 接下来真正要播的队列下标（随机时是打乱后的顺序）；null 表示不知道
     val lxSource: String? = null,         // v16：当前这首的播放链接来自洛雪源时为脚本名，否则 null
+    val fromFile: Boolean = false,        // 当前这首正在播放手机里的文件（本地歌曲、已下载的歌）
 ) {
     val current: Track? get() = queue.getOrNull(index)
+    /** 本地歌曲播放自己的文件时没有别的音质可换；本地账号给它选了在线版本时可以换。 */
+    val canChooseQuality: Boolean get() = current?.platform != Platform.LOCAL || quality != null && !fromFile
 }
 
 // ---------- 下载 ----------
@@ -407,6 +410,13 @@ data class AppSettings(
     val inkSpread: Float = 1f,                 // v0.21：墨迹消散时墨粒扩散的范围，0..2（1 为默认）
     val coverDustBorderless: Boolean = false,  // v0.25：封面粒子无边框：去掉封面的边框，封面边缘化成渐疏的墨点，粒子直接从边缘脱落
     val legacyScreen: Boolean = false,         // v0.25（调试）：安卓 13 以下用 OpenGL 渲染同款屏幕效果
+    val fullEffects: Boolean = false,          // v0.29.0：安卓 10–12 用 OpenGL 呈现与安卓 13 及以上相同的效果（其他版本不使用）；默认关闭，由用户开启
+    val coverPress: CoverPress = CoverPress.SAVE,   // 长按封面的动作
+    val desktopLyricsLocked: Boolean = false,  // 桌面歌词锁定位置，不能拖动
+    val listeningRecord: Boolean = true,       // 在本机记录听歌时长
+    val playWithOthers: Boolean = false,        // 与其他应用同时播放: neither pauses the other
+    val usbExclusive: Boolean = false,          // USB 独占输出: the app drives the USB DAC itself
+    val speakerRate: Boolean = true,            // 扬声器播放优化: the app converts songs to the sampling rate the phone mixes at
     val coverDustErosion: Boolean = false,    // false keeps the original stippled corona; true selects the 0.24.10 erosion effect.
     // v0.25.0：无边框封面的个性化、封面切换、墨韵律动悬浮窗
     val coverEdgeSoft: Float = 1f,            // 柔边宽度，.5..2
@@ -439,6 +449,8 @@ data class AppSettings(
     val downloadPlace: DownloadPlace = DownloadPlace.APP,   // v0.28.6
     val downloadLyrics: LyricTag = LyricTag.LINE,
     val songSorts: Map<Long, SongSort> = emptyMap(),        // v0.28.7：没有的歌单为默认顺序
+    val sidePanelTablet: Float = 1f,          // v0.29.0：平板上播放侧栏的宽度，1 为默认宽度，.8..1.5
+    val sidePanelLandscape: Float = 1f,       // 手机横屏时的播放侧栏，同上
 )
 
 fun List<LxScript>.orderedLx(order: List<String>, first: String?) = filter { it.available && it.type == SourceType.LX }
@@ -524,6 +536,9 @@ val AppSettings.catalogKey: String get() = localSourceId ?: Platform.LOCAL.name
 
 /** Keep explicitly arranged sections, for each catalog on its own. */
 fun AppSettings.homeOrder(): List<String> = localHomeSections[catalogKey] ?: (DEFAULT_HOME_SECTIONS - "playlists")
+
+/** 长按封面：查看封面、保存图片、不响应。 */
+enum class CoverPress { VIEW, SAVE, OFF }
 
 enum class PlaylistOrder { DEFAULT, RECENT, NAME }   // DEFAULT：网易云的顺序；RECENT：最近打开的在前；NAME：名称从 A 到 Z，中文按拼音（“我喜欢的音乐”始终第一）
 

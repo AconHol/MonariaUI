@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- v16 本地音乐: the phone's audio files (READ_MEDIA_AUDIO from 13, storage before) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- the app's own status bar shows Wi-Fi / mobile / offline -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android TV: no touch screen, usually no microphone -->
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- WallpaperLink: sees a live wallpaper that can follow the music (Moongate) -->
     <queries>
         <intent><action android:name="tide.link.MUSIC" /></intent>
@@ -18,6 +23,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
+        android:banner="@drawable/tv_banner"
         android:theme="@style/Theme.Ink.Splash.A">
         <!-- lets adb sample the release build's main thread (am profile / Perfetto), as Android recommends; nothing else -->
         <profileable android:shell="true" />
@@ -27,6 +33,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
         <!-- the crash report when the app cannot open (its own process: the app's has just ended) -->

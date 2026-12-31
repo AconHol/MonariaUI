@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -26,7 +27,15 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import ink.music.core.model.AudioPulse
 import ink.music.core.model.sized
+import ink.music.ui.theme.AgslInputs
+import ink.music.ui.theme.ShaderInputs
+import ink.music.ui.theme.ShaderPicture
+import ink.music.ui.theme.GlClock
+import ink.music.ui.theme.glEffects
+import ink.music.ui.theme.rememberGlPicture
 import ink.music.ui.theme.runtimeShaders
+import ink.music.ui.theme.warmGl
+import ink.music.ui.theme.wholeBox
 import ink.music.ui.theme.CoverCoronaMotion
 import ink.music.ui.theme.DeviceMotion
 import ink.music.ui.theme.LegacyGrain
@@ -1079,6 +1088,11 @@ internal fun BorderlessPlayerCover(
     val mark = LocalMarkPictures.current && !LocalPictureMarked.current && !ink.inkOnImages
     val animate = !ink.instant && !ink.eink
     val shaders = remember { ErosionShaders.make(animate && particles && !hard, mark) }
+    // Android 10 to 12: the same shader, run by OpenGL
+    val gl = if (shaders == null && glEffects) rememberGlPicture() else null
+    val clock = remember(gl) { GlClock() }
+    val tables = remember(shaders, gl) { shaders?.tables ?: if (gl != null) ErosionTables() else null }
+    val shaded = tables != null
     // the playing song's picture is held (PlayerArt): coming back to the page it is there from the first frame. Only a
     // picture that had to be fetched makes an entrance
     var current by remember { mutableStateOf(url?.let(PlayerArt::cover)) }
@@ -1098,20 +1112,25 @@ internal fun BorderlessPlayerCover(
     // (3D 沙盘's program made before its first change, not as that starts)
     // (and drawn once, a pixel of it under the still cover, when the page has settled: only a drawn program is compiled)
     val warming = remember { mutableStateOf(false) }
-    LaunchedEffect(sand, sheds, mark) {
+    LaunchedEffect(sand, sheds, mark, gl) {
+        if (gl != null) {
+            // (the ones first wanted at once, 3D 沙盘's once the page has settled)
+            warmGl(glErosion(sheds, false, mark))
+            if (sand) { delay(1500); warmGl(glErosion(sheds, true, mark)) }
+        }
         if (!sand || shaders == null) return@LaunchedEffect
         if (shaders.program(sheds, true, mark).drawn) return@LaunchedEffect
         delay(1500)
         warming.value = true
     }
-    val shedding = sheds && shaders != null
+    val shedding = sheds && shaded
     // gravity steers the change of covers (read when it starts) and the grains; songs change while the music plays
     DeviceMotion.Track(animate && (playing || sand), fast = sheds)
     if (sheds) DisposableEffect(Unit) { AudioPulse.hold(); onDispose { AudioPulse.drop() } }
     // (not its own change: its first picture still comes in, if it had to be waited for)
-    val wantsChange by rememberUpdatedState((ownChange || current == null) && animate && shaders != null)
-    // before Android 13 (no shader): the change goes grain by grain, the new cover's grains where the old one's go
-    val wantsLegacyChange by rememberUpdatedState(ownChange && animate && shaders == null)
+    val wantsChange by rememberUpdatedState((ownChange || current == null) && animate && shaded)
+    // (no shader at all: Android 8 and 9) the change goes grain by grain, the new cover's grains where the old one's go
+    val wantsLegacyChange by rememberUpdatedState(ownChange && animate && !shaded)
     val wantsSand by rememberUpdatedState(sand)
     val partial by rememberUpdatedState(ink.partialRefresh)
     val reveal by rememberUpdatedState(ink.imageReveal)
@@ -1129,7 +1148,7 @@ internal fun BorderlessPlayerCover(
     }
 
     // the changes, one after another (each to the newest picture there is when it starts)
-    LaunchedEffect(animate) {
+    LaunchedEffect(animate, tables, clock) {
         snapshotFlow { arrived }.collect { a ->
             if (a == null) return@collect
             val next = a.ink
@@ -1138,7 +1157,7 @@ internal fun BorderlessPlayerCover(
             val legacy = wantsLegacyChange && next != null && previous != null && (partial || reveal)
             val run = wantsChange && next != null && (previous != null && partial || reveal) || legacy
             val asSand = run && !legacy && wantsSand && previous != null
-            if (run && !legacy && previous != null) withContext(Dispatchers.Default) { runCatching { shaders?.prepare(previous, next!!) } }
+            if (run && !legacy && previous != null) withContext(Dispatchers.Default) { runCatching { tables?.prepare(previous, next!!) } }
             elapsed.floatValue = 0f
             gravity = fallDirection(DeviceMotion.fallX, DeviceMotion.fallY)
             depth[0] = DeviceMotion.fallX; depth[1] = DeviceMotion.fallY; depth[2] = -DeviceMotion.fallZ
@@ -1159,6 +1178,7 @@ internal fun BorderlessPlayerCover(
                         last = now
                         // a newer cover is waiting: this one hurries to its end (it is never cut short)
                         elapsed.floatValue = min(total, elapsed.floatValue + dt * (if (arrived !== a) CHANGE_HURRY else 1f))
+                        clock.ask()
                     }
                 }
             } finally {
@@ -1169,7 +1189,7 @@ internal fun BorderlessPlayerCover(
         }
     }
 
-    LaunchedEffect(animate, playing, sheds, current != null) {
+    LaunchedEffect(animate, playing, sheds, current != null, clock) {
         if (!animate || current == null) return@LaunchedEffect
         motion.last = 0L
         var last = 0L
@@ -1182,7 +1202,7 @@ internal fun BorderlessPlayerCover(
                 // the edge wears while the music plays, quicker when it is loud
                 if (playing) edge[0] = (edge[0] + dt * (.5f + (if (shedding) .9f * motion.loud else 0f))) % 4096f
                 // the grains move every frame; the edge alone changes slowly: 12 steps a second, like a panel's partial refresh
-                if (moving || playing && now - drawn >= 83_000_000L) { tick.longValue = now; drawn = now }
+                if (moving || playing && now - drawn >= 83_000_000L) { if (!clock.ask()) tick.longValue = now; drawn = now }
                 playing || moving
             }
             // once more, as it stopped: the corona all the way in (the last frame drawn still had a little of it out)
@@ -1192,7 +1212,7 @@ internal fun BorderlessPlayerCover(
 
     val filter = remember(ink) { if (ink.coverTint) ColorFilter.colorMatrix(surfaceMatrix(ink)) else null }
     // before Android 13, 封面粒子's soft edge: worked out once a cover on the CPU, off the main thread (see softStill)
-    val legacySoft = shaders == null && sheds
+    val legacySoft = !shaded && sheds
     val legacyFrames = remember { mutableIntStateOf(0) }
     val legacyCorona = remember {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -1209,6 +1229,139 @@ internal fun BorderlessPlayerCover(
             tick.longValue++
         }
     }
+    /**
+     * This moment's picture by the shader, on a canvas [s] px square, [at] seconds into a change: its numbers, its box, and
+     * what sets them, handed to [use].
+     */
+    fun shaded(s: Float, to: CoverInk, from: CoverInk?, at: Float,
+               use: (style: Float, core: Float, rounding: Float, box: Rect, setUp: (Boolean, ShaderInputs, Float) -> Unit) -> Unit) {
+        val tables = tables ?: return
+        val band = erosionBand(s, dens)
+        val softness = look.soft.coerceIn(.5f, 2f)
+        val scale = if (look.scaleSmall) (s / (FULL_COVER_DP * dens)).coerceIn(.35f, 1f) else 1f
+        val cell = borderlessCell(look.grain, dens, scale)
+        val erode = 1f + (if (shedding) .35f * motion.loud else 0f)
+        val style = if (hard) 2f else if (shedding) 1f else 0f
+        // 封面粒子: whole inside [core]; from there the edge thins out over [spread], as wide as the worn edge's soft
+        // part (the 柔边 setting widens both), a quarter of it past the box, round the corners on a curve ([rounding]);
+        // the framed corona's grains leave from its outer part (where few of its grains are left), so the halo has its
+        // thick first layer just round the picture's edge, as round the frame, from a frame rounded the same way there
+        val softPx = band * 1.35f * softness
+        val whole = min(cell * 2f + softPx * .78f, s * .25f)
+        val reachOut = whole + softPx * .3f
+        // (it starts thinning hardly at all, so it starts a little further in, to be as wide as it was)
+        val core = min(whole + reachOut * .15f, s * .3f)
+        val spread = reachOut + (core - whole)
+        val rounding = spread * .5f
+        val root = max(0f, whole - reachOut * .72f)
+        val lv = strength * motion.density
+        val shed = shedding && lv > .01f
+        val reach = (28f + 18f * strength.coerceAtMost(2f)) * dens * scale
+        val emitter = Rect(root, root, s - root, s - root)
+        // the tilt and the jolt carry the corona's grains and the soft edge's (style 1: the picture's edge sags downhill
+        // with them); as the corona draws in on a pause, the soft edge settles back with it, still once it is all in
+        val tilt = if (style == 1f) smoothstep(0f, 1f, motion.bloom) else 1f
+        val lean = if (style == 1f) Offset(motion.softLeanX * reach * tilt, motion.softLeanY * reach * tilt)
+            else Offset(motion.leanX * reach * tilt, motion.leanY * reach * tilt)
+        val push = if (style == 1f) Offset(motion.softPushX * dens * tilt, motion.softPushY * dens * tilt)
+            else Offset(motion.pushX * dens * tilt, motion.pushY * dens * tilt)
+        val leanPow = if (style == 1f) SOFT_LEAN_POW else 1.3f
+        val ms = if (sandChange) SAND_CHANGE_MS else COVER_CHANGE_MS
+        val seconds = if (changing) at else ms / 1000f
+        val progress = (seconds * 1000f / ms).coerceIn(0f, 1f)
+        val share = if (sandChange) SAND_SHARE else FRONT_SHARE
+        val accel = if (sandChange) SAND_ACCEL else CRUMB_ACCEL
+        val g = gravity
+        val extent = .5f * s * (abs(g.x) + abs(g.y))
+        val start = extent + band * (if (sandChange) FRONT_LEAD_SAND else FRONT_LEAD)
+        val dither = band * 1.1f
+        val frontSpeed = (2f * start + dither) / (ms / 1000f * share)
+        val room = (fallSpace.value * dens).coerceAtLeast(0f)
+        val bg = ink.palette.bg
+        val mode = if (!changing) 0f else if (from != null) 1f else 2f
+        var fx = depth[0]; var fy = depth[1]; var fz = depth[2]
+        val fl = sqrt(fx * fx + fy * fy + fz * fz)
+        if (fl < .1f) { fx = 0f; fy = 1f; fz = 0f } else { fx /= fl; fy /= fl; fz /= fl }
+        tables.measures = floatArrayOf(s, cell, band, core, rounding, if (style == 1f) spread else 0f)
+        fun setUp(generic: Boolean, sh: ShaderInputs, pass: Float) {
+            val a = from ?: to
+            sh.setFloatUniform("size", s, s)
+            sh.setFloatUniform("cell", cell)
+            sh.setFloatUniform("band", band)
+            sh.setFloatUniform("flow", edge[0])
+            sh.setFloatUniform("erode", erode)
+            sh.setFloatUniform("softness", softness)
+            if (generic || style != 1f) sh.setFloatUniform("style", style)
+            sh.setFloatUniform("core", core)
+            sh.setFloatUniform("spread", spread)
+            sh.setFloatUniform("rounding", rounding)
+            sh.setFloatUniform("seeds", a.seed, to.seed)
+            tables.rag.apply(sh, a.seed, band, s, cell, still = !changing)
+            if (style == 1f) tables.rim.apply(sh, a.seed, to.seed, s, cell, core, rounding, spread) else tables.rim.none(sh)
+            sh.setPicture("artA", a.picture(s))
+            sh.setPicture("artB", to.picture(s))
+            sh.setPicture("fibre", tables.fibre)
+            sh.setFloatUniform("surface", if (ink.coverTint) 1f else 0f)
+            sh.setFloatUniform("cm", tables.matrix(ink))
+            sh.setFloatUniform("co", tables.offsets(ink))
+            sh.setColorUniform("bg", bg.copy(alpha = 1f).toArgb())
+            sh.setColorUniform("paper", Color(bg.red * .93f + .012f, bg.green * .93f + .012f, bg.blue * .93f + .02f).toArgb())
+            sh.setColorUniform("tint", ink.palette.fg.toArgb())
+            if (generic) sh.setFloatUniform("mark", if (mark) 1f else 0f)
+            sh.setFloatUniform("marks", if (a.opaque) 1f else 0f, if (to.opaque) 1f else 0f)
+            if (generic) sh.setFloatUniform("pass", pass)
+            sh.setFloatUniform("tr", mode, seconds, frontSpeed, start)
+            sh.setFloatUniform("gdir", g.x, g.y)
+            sh.setFloatUniform("fall", accel * dens, extent + room, smoothstep(.8f, 1f, progress), dither)
+            sh.setFloatUniform("room", max(room, cell * 4f))
+            if (generic) sh.setFloatUniform("sand", if (sandChange) 1f else 0f)
+            sh.setFloatUniform("fall3", fx, fy, fz, 1.6f * s)
+            sh.setFloatUniform("sandReach", if (sandChange) sandReach(seconds, accel * dens, fx, fy, fz, s, cell) else 0f)
+            sh.setFloatUniform("corona", if (shed) 1f else 0f)
+            sh.setFloatUniform("frame", emitter.left, emitter.top, emitter.right, emitter.bottom)
+            sh.setFloatUniform("frameRound", rounding + core - root)
+            sh.setFloatUniform("lead", 0f)
+            sh.setFloatUniform("speed", 1f)
+            sh.setFloatUniform("softPace", look.flow.coerceIn(0f, 2f))
+            sh.setFloatUniform("outline", look.swell, look.fine)
+            sh.setFloatUniform("squareP", if (style == 1f) look.squareP else 2f)
+            sh.setFloatUniform("upKeep", if (style == 1f) SOFT_UP_KEEP else 1f)
+            sh.setFloatUniform("toneC", if (style == 1f) SOFT_TONE_C else .3f)
+            sh.setFloatUniform("boxGeo", s * .5f, s * .5f, emitter.width * .5f, emitter.height * .5f)
+            val lanes = max(8f, round(6.2831853f * (emitter.width / 2f) / (cell * 1.6f)))
+            sh.setFloatUniform("pre", max(motion.rise, .01f) / reach, cell * 1.6f, 6.2831853f / lanes,
+                1.5f * lv.coerceAtMost(1.6f) * (.85f + .3f * motion.loud))
+            sh.setFloatUniform("time", motion.time)
+            sh.setFloatUniform("reach", reach)
+            sh.setFloatUniform("bloom", motion.bloom)
+            sh.setFloatUniform("lanes", lanes)
+            sh.setFloatUniform("lean", lean.x, lean.y)
+            sh.setFloatUniform("leanPow", leanPow)
+            sh.setFloatUniform("push", push.x, push.y)
+        }
+        // drawn only as far as anything reaches: the grains (further the way the tilt and the jolt carry them), the
+        // soft edge's tail past the box (carried as they are) and, during a change, the falling ink in the room round it
+        var l = 0f; var t = 0f; var r = s; var b = s
+        val far = 1.6f.pow(leanPow)
+        val dx = lean.x * far + push.x * 1.6f
+        val dy = lean.y * far + push.y * 1.6f
+        if (style == 1f) {
+            val spill = softFar(spread, look.swell, look.fine) - core + 2f
+            l = -spill - max(0f, -dx); t = -spill - max(0f, -dy); r = s + spill + max(0f, dx); b = s + spill + max(0f, dy)
+        }
+        if (shed) {
+            // (round the soft edge as far as the outline can lie furthest out (past its cut nothing shows), and while it
+            // spreads out or draws in, no further than it is cut there)
+            val m = if (style == 1f) {
+                val fmax = reach * softFadeMax(look.swell)
+                min(fmax * 1.05f + 2f, if (motion.bloom < 1f) fmax * 1.75f * spreadOf(motion.bloom) + 2f else Float.MAX_VALUE)
+            } else reach * 1.05f
+            l = min(l, -m - max(0f, -dx)); t = min(t, -m - max(0f, -dy))
+            r = max(r, s + m + max(0f, dx)); b = max(b, s + m + max(0f, dy))
+        }
+        if (from != null) { l = min(l, -room); t = min(t, -room); r = max(r, s + room); b = max(b, s + room) }
+        use(style, core, rounding, Rect(l, t, r, b), ::setUp)
+    }
     Canvas(modifier.size(side).pictureRect()) {
         tick.longValue
         val to = current ?: return@Canvas
@@ -1220,9 +1373,8 @@ internal fun BorderlessPlayerCover(
         // a smaller cover (landscape, the wide panel) sheds finer grains, a shorter way: all of it to scale
         val scale = if (look.scaleSmall) (s / (FULL_COVER_DP * density)).coerceIn(.35f, 1f) else 1f
         val cell = borderlessCell(look.grain, density, scale)
-        val erode = 1f + (if (shedding) .35f * motion.loud else 0f)
-        if (shaders == null) {
-            // before Android 13: still, as the shader draws it at rest (the hard square, the worn edge, 封面粒子's whole
+        if (tables == null) {
+            // no shader: still, as the shader draws it at rest (the hard square, the worn edge, 封面粒子's whole
             // part; its soft edge's grains and the corona's flow on round it, worked out apart); a change goes grain by
             // grain
             val soft = legacySoft
@@ -1285,140 +1437,38 @@ internal fun BorderlessPlayerCover(
             }
             return@Canvas
         }
-        val style = if (hard) 2f else if (shedding) 1f else 0f
-        // 封面粒子: whole inside [core]; from there the edge thins out over [spread], as wide as the worn edge's soft
-        // part (the 柔边 setting widens both), a quarter of it past the box, round the corners on a curve ([rounding]);
-        // the framed corona's grains leave from its outer part (where few of its grains are left), so the halo has its
-        // thick first layer just round the picture's edge, as round the frame, from a frame rounded the same way there
-        val softPx = band * 1.35f * softness
-        val whole = min(cell * 2f + softPx * .78f, s * .25f)
-        val reachOut = whole + softPx * .3f
-        // (it starts thinning hardly at all, so it starts a little further in, to be as wide as it was)
-        val core = min(whole + reachOut * .15f, s * .3f)
-        val spread = reachOut + (core - whole)
-        val rounding = spread * .5f
-        val root = max(0f, whole - reachOut * .72f)
-        val lv = strength * motion.density
-        val shed = shedding && lv > .01f
-        val reach = (28f + 18f * strength.coerceAtMost(2f)) * density * scale
-        val emitter = Rect(root, root, s - root, s - root)
-        // the tilt and the jolt carry the corona's grains and the soft edge's (style 1: the picture's edge sags downhill
-        // with them); as the corona draws in on a pause, the soft edge settles back with it, still once it is all in
-        val tilt = if (style == 1f) smoothstep(0f, 1f, motion.bloom) else 1f
-        val lean = if (style == 1f) Offset(motion.softLeanX * reach * tilt, motion.softLeanY * reach * tilt)
-            else Offset(motion.leanX * reach * tilt, motion.leanY * reach * tilt)
-        val push = if (style == 1f) Offset(motion.softPushX * density * tilt, motion.softPushY * density * tilt)
-            else Offset(motion.pushX * density * tilt, motion.pushY * density * tilt)
-        val leanPow = if (style == 1f) SOFT_LEAN_POW else 1.3f
-        val ms = if (sandChange) SAND_CHANGE_MS else COVER_CHANGE_MS
-        val seconds = if (changing) elapsed.floatValue else ms / 1000f
-        val progress = (seconds * 1000f / ms).coerceIn(0f, 1f)
-        val share = if (sandChange) SAND_SHARE else FRONT_SHARE
-        val accel = if (sandChange) SAND_ACCEL else CRUMB_ACCEL
-        val g = gravity
-        val extent = .5f * s * (abs(g.x) + abs(g.y))
-        val start = extent + band * (if (sandChange) FRONT_LEAD_SAND else FRONT_LEAD)
-        val dither = band * 1.1f
-        val frontSpeed = (2f * start + dither) / (ms / 1000f * share)
-        val room = fallSpace.toPx().coerceAtLeast(0f)
-        val bg = ink.palette.bg
-        val mode = if (!changing) 0f else if (from != null) 1f else 2f
-        var fx = depth[0]; var fy = depth[1]; var fz = depth[2]
-        val fl = sqrt(fx * fx + fy * fy + fz * fz)
-        if (fl < .1f) { fx = 0f; fy = 1f; fz = 0f } else { fx /= fl; fy /= fl; fz /= fl }
-        val now = shaders.program(style == 1f, sandChange, mark)
-        shaders.measures = floatArrayOf(s, cell, band, core, rounding, if (style == 1f) spread else 0f)
-        fun setUp(program: ErosionShaders.Program, sh: android.graphics.RuntimeShader, pass: Float) {
-            val a = from ?: to
-            sh.setFloatUniform("size", s, s)
-            sh.setFloatUniform("cell", cell)
-            sh.setFloatUniform("band", band)
-            sh.setFloatUniform("flow", edge[0])
-            sh.setFloatUniform("erode", erode)
-            sh.setFloatUniform("softness", softness)
-            if (program.generic || style != 1f) sh.setFloatUniform("style", style)
-            sh.setFloatUniform("core", core)
-            sh.setFloatUniform("spread", spread)
-            sh.setFloatUniform("rounding", rounding)
-            sh.setFloatUniform("seeds", a.seed, to.seed)
-            shaders.rag.apply(sh, a.seed, band, s, cell, still = !changing)
-            if (style == 1f) shaders.rim.apply(sh, a.seed, to.seed, s, cell, core, rounding, spread) else shaders.rim.none(sh)
-            sh.setInputShader("artA", a.shader(s))
-            sh.setInputShader("artB", to.shader(s))
-            sh.setInputShader("fibre", shaders.fibre)
-            sh.setFloatUniform("surface", if (ink.coverTint) 1f else 0f)
-            sh.setFloatUniform("cm", shaders.matrix(ink))
-            sh.setFloatUniform("co", shaders.offsets(ink))
-            sh.setColorUniform("bg", bg.copy(alpha = 1f).toArgb())
-            sh.setColorUniform("paper", Color(bg.red * .93f + .012f, bg.green * .93f + .012f, bg.blue * .93f + .02f).toArgb())
-            sh.setColorUniform("tint", ink.palette.fg.toArgb())
-            if (program.generic) sh.setFloatUniform("mark", if (mark) 1f else 0f)
-            sh.setFloatUniform("marks", if (a.opaque) 1f else 0f, if (to.opaque) 1f else 0f)
-            if (program.generic) sh.setFloatUniform("pass", pass)
-            sh.setFloatUniform("tr", mode, seconds, frontSpeed, start)
-            sh.setFloatUniform("gdir", g.x, g.y)
-            sh.setFloatUniform("fall", accel * density, extent + room, smoothstep(.8f, 1f, progress), dither)
-            sh.setFloatUniform("room", max(room, cell * 4f))
-            if (program.generic) sh.setFloatUniform("sand", if (sandChange) 1f else 0f)
-            sh.setFloatUniform("fall3", fx, fy, fz, 1.6f * s)
-            sh.setFloatUniform("sandReach", if (sandChange) sandReach(seconds, accel * density, fx, fy, fz, s, cell) else 0f)
-            sh.setFloatUniform("corona", if (shed) 1f else 0f)
-            sh.setFloatUniform("frame", emitter.left, emitter.top, emitter.right, emitter.bottom)
-            sh.setFloatUniform("frameRound", rounding + core - root)
-            sh.setFloatUniform("lead", 0f)
-            sh.setFloatUniform("speed", 1f)
-            sh.setFloatUniform("softPace", look.flow.coerceIn(0f, 2f))
-            sh.setFloatUniform("outline", look.swell, look.fine)
-            sh.setFloatUniform("squareP", if (style == 1f) look.squareP else 2f)
-            sh.setFloatUniform("upKeep", if (style == 1f) SOFT_UP_KEEP else 1f)
-            sh.setFloatUniform("toneC", if (style == 1f) SOFT_TONE_C else .3f)
-            sh.setFloatUniform("boxGeo", s * .5f, s * .5f, emitter.width * .5f, emitter.height * .5f)
-            val lanes = max(8f, round(6.2831853f * (emitter.width / 2f) / (cell * 1.6f)))
-            sh.setFloatUniform("pre", max(motion.rise, .01f) / reach, cell * 1.6f, 6.2831853f / lanes,
-                1.5f * lv.coerceAtMost(1.6f) * (.85f + .3f * motion.loud))
-            sh.setFloatUniform("time", motion.time)
-            sh.setFloatUniform("reach", reach)
-            sh.setFloatUniform("bloom", motion.bloom)
-            sh.setFloatUniform("lanes", lanes)
-            sh.setFloatUniform("lean", lean.x, lean.y)
-            sh.setFloatUniform("leanPow", leanPow)
-            sh.setFloatUniform("push", push.x, push.y)
-        }
-        // drawn only as far as anything reaches: the grains (further the way the tilt and the jolt carry them), the
-        // soft edge's tail past the box (carried as they are) and, during a change, the falling ink in the room round it
-        var l = 0f; var t = 0f; var r = s; var b = s
-        val far = 1.6f.pow(leanPow)
-        val dx = lean.x * far + push.x * 1.6f
-        val dy = lean.y * far + push.y * 1.6f
-        if (style == 1f) {
-            val spill = softFar(spread, look.swell, look.fine) - core + 2f
-            l = -spill - max(0f, -dx); t = -spill - max(0f, -dy); r = s + spill + max(0f, dx); b = s + spill + max(0f, dy)
-        }
-        if (shed) {
-            // (round the soft edge as far as the outline can lie furthest out (past its cut nothing shows), and while it
-            // spreads out or draws in, no further than it is cut there)
-            val m = if (style == 1f) {
-                val fmax = reach * softFadeMax(look.swell)
-                min(fmax * 1.05f + 2f, if (motion.bloom < 1f) fmax * 1.75f * spreadOf(motion.bloom) + 2f else Float.MAX_VALUE)
-            } else reach * 1.05f
-            l = min(l, -m - max(0f, -dx)); t = min(t, -m - max(0f, -dy))
-            r = max(r, s + m + max(0f, dx)); b = max(b, s + m + max(0f, dy))
-        }
-        if (from != null) { l = min(l, -room); t = min(t, -room); r = max(r, s + room); b = max(b, s + room) }
-        val topLeft = Offset(l, t)
-        val extentBox = Size(r - l, b - t)
-        fun printed(program: ErosionShaders.Program, topLeft: Offset, size: Size) {
-            setUp(program, program.color, 0f)
-            drawRect(program.colorBrush, topLeft, size)
-            if (mark) {
-                setUp(program, program.marker!!, 1f)
-                drawRect(program.markerBrush!!, topLeft, size, blendMode = BlendMode.DstIn)
+        if (gl != null) {
+            // Android 10 to 12: from here on the clocks ask for the pictures (see GlClock)
+            var whole = 0f; var round = 0f
+            fun ask(at: Float) = current?.let { now ->
+                shaded(s, now, if (changing) old else null, at) { style, core, rounding, box, setUp ->
+                    whole = if (hard) 0f else core; round = if (style == 1f) rounding else 0f
+                    gl.draw(glErosion(style == 1f, sandChange, mark), wholeBox(box.left, box.top, box.right, box.bottom)) { setUp(false, it, 0f) }
+                }
             }
-            program.drawn = true
+            clock.now = { ask(elapsed.floatValue) }
+            ask(androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { elapsed.floatValue })
+            // (its first picture takes a moment: until then the part that is whole, plainly)
+            if (!gl.has) drawWhole(from ?: to, whole, round, filter, ink.coverTint, ink.palette.bg)
+            else with(gl) { show(); if (mark && to.opaque && (from == null || from.opaque)) showMark() }
+            return@Canvas
         }
-        // (the pixel is in the cover's middle, which the cover itself then covers)
-        if (warming.value && !changing && to.opaque) shaders.program(style == 1f, true, mark).let { if (!it.drawn) printed(it, Offset(s / 2f, s / 2f), Size(1f, 1f)) }
-        printed(now, topLeft, extentBox)
+        shaded(s, to, from, elapsed.floatValue) { style, core, rounding, box, setUp ->
+            val programs = shaders ?: return@shaded
+            val now = programs.program(style == 1f, sandChange, mark)
+            fun printed(program: ErosionShaders.Program, topLeft: Offset, size: Size) {
+                setUp(program.generic, AgslInputs(program.color), 0f)
+                drawRect(program.colorBrush, topLeft, size)
+                if (mark) {
+                    setUp(program.generic, AgslInputs(program.marker!!), 1f)
+                    drawRect(program.markerBrush!!, topLeft, size, blendMode = BlendMode.DstIn)
+                }
+                program.drawn = true
+            }
+            // (the pixel is in the cover's middle, which the cover itself then covers)
+            if (warming.value && !changing && to.opaque) programs.program(style == 1f, true, mark).let { if (!it.drawn) printed(it, Offset(s / 2f, s / 2f), Size(1f, 1f)) }
+            printed(now, box.topLeft, box.size)
+        }
     }
 }
 
@@ -1492,6 +1542,22 @@ private class ErosionShaders private constructor() {
                 Program(android.graphics.RuntimeShader(EROSION_SKSL), if (mark) android.graphics.RuntimeShader(EROSION_SKSL) else null, true)
             }
         }
+    val tables = ErosionTables()
+    companion object {
+        /** With the program first wanted ready (null if even the shader as written cannot be made here). */
+        fun make(soft: Boolean, mark: Boolean): ErosionShaders? = if (!runtimeShaders) null else runCatching {
+            ErosionShaders().apply { program(soft, false, mark) }
+        }.getOrNull()
+    }
+}
+
+/** The shader for OpenGL, written for the settings it draws with; its marker is laid on by blending. */
+internal fun glErosion(soft: Boolean, sand: Boolean, mark: Boolean): String =
+    glErosions.getOrPut((if (soft) 1 else 0) or (if (sand) 2 else 0) or (if (mark) 4 else 0)) { erosionSource(soft, sand, mark, 0f) }
+private val glErosions = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+/** What the shader reads besides plain numbers, however it runs. */
+private class ErosionTables {
     val rag = RagTable()
     val rim = RimTable()
     /** The cover's measures as last drawn: side, cell, band, then the soft edge's core, rounding and spread (none: 0). */
@@ -1502,7 +1568,7 @@ private class ErosionShaders private constructor() {
         rag.prepare(from.seed, m[2], m[0], m[1])
         if (m[5] > 0f) rim.prepare(from.seed, to.seed, m[0], m[1], m[3], m[4], m[5])
     }
-    val fibre: android.graphics.Shader = paperGrainShader()
+    val fibre = ShaderPicture(paperGrainBitmap(), repeat = true) { paperGrainShader() }
     private var matrixFor: Any? = null
     private val m = FloatArray(16)
     private val o = FloatArray(4)
@@ -1514,12 +1580,6 @@ private class ErosionShaders private constructor() {
     }
     fun matrix(ink: ink.music.ui.theme.InkStyle): FloatArray { fill(ink); return m }
     fun offsets(ink: ink.music.ui.theme.InkStyle): FloatArray { fill(ink); return o }
-    companion object {
-        /** With the program first wanted ready (null if even the shader as written cannot be made here). */
-        fun make(soft: Boolean, mark: Boolean): ErosionShaders? = if (!runtimeShaders) null else runCatching {
-            ErosionShaders().apply { program(soft, false, mark) }
-        }.getOrNull()
-    }
 }
 
 /**
@@ -1533,7 +1593,7 @@ private class ErosionShaders private constructor() {
  */
 internal class RagTable {
     private class Built(val seed: Float, val band: Float, val side: Float, val cell: Float,
-        val shader: android.graphics.BitmapShader, val u: FloatArray, val row: Float, val col: FloatArray) {
+        val picture: ShaderPicture, val u: FloatArray, val row: Float, val col: FloatArray) {
         fun fits(seed: Float, band: Float, side: Float, cell: Float) = seed == this.seed && band == this.band && side == this.side && cell == this.cell
     }
     private var built: Built? = null
@@ -1543,10 +1603,10 @@ internal class RagTable {
     fun prepare(seed: Float, band: Float, side: Float, cell: Float) { ready = build(seed, band, side, cell) }
 
     /** [still]: nothing is changing, so the table is not read and whichever there is will do. */
-    fun apply(sh: android.graphics.RuntimeShader, seed: Float, band: Float, side: Float, cell: Float, still: Boolean = false) {
+    fun apply(sh: ShaderInputs, seed: Float, band: Float, side: Float, cell: Float, still: Boolean = false) {
         val b = built?.takeIf { still || it.fits(seed, band, side, cell) }
             ?: (ready?.takeIf { it.fits(seed, band, side, cell) } ?: build(seed, band, side, cell)).also { built = it; ready = null }
-        sh.setInputBuffer("ragT", b.shader)
+        sh.setPicture("ragT", b.picture)
         sh.setFloatUniform("ragU", b.u)
         sh.setFloatUniform("ragRow", b.row)
         sh.setFloatUniform("colU", b.col)
@@ -1601,11 +1661,7 @@ internal class RagTable {
             px[rows1 * 1024 + 2 * i] = bits(tornAt(x, seed))
             px[rows1 * 1024 + 2 * i + 1] = bits((.5f + (noise(x / 1.6f, seed + 71f) - .5f) * 1.5f).coerceIn(0f, 1f))
         }
-        val table = Bitmap.createBitmap(px, 1024, rows, Bitmap.Config.ARGB_8888)
-        val shader = android.graphics.BitmapShader(table, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP).apply {
-            filterMode = android.graphics.BitmapShader.FILTER_MODE_NEAREST
-        }
-        return Built(seed, band, side, cell, shader, u, rows0.toFloat(), floatArrayOf(rows1.toFloat(), firstCol.toFloat(), (cols - 1).toFloat()))
+        return Built(seed, band, side, cell, tablePicture(Bitmap.createBitmap(px, 1024, rows, Bitmap.Config.ARGB_8888)), u, rows0.toFloat(), floatArrayOf(rows1.toFloat(), firstCol.toFloat(), (cols - 1).toFloat()))
     }
 }
 
@@ -1617,26 +1673,24 @@ internal class RagTable {
  * kept to 2^-24 in r, g and b, read raw as [RagTable]. A cover's rows are kept while it is one of the two.
  */
 internal class RimTable {
-    private class Built(val key: List<Float>, val shader: android.graphics.BitmapShader, val u: FloatArray)
+    private class Built(val key: List<Float>, val picture: ShaderPicture, val u: FloatArray)
     private var built: Built? = null
     @Volatile private var ready: Built? = null
     private val rows = java.util.concurrent.ConcurrentHashMap<List<Float>, IntArray>()
-    private val empty by lazy {
-        android.graphics.BitmapShader(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
-    }
+    private val empty by lazy { tablePicture(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)) }
 
     /** No soft edge here (its table is never read): a pixel stands in for it. */
-    fun none(sh: android.graphics.RuntimeShader) {
-        sh.setInputBuffer("rimT", empty)
+    fun none(sh: ShaderInputs) {
+        sh.setPicture("rimT", empty)
         sh.setFloatUniform("rimU", 0f, 0f, 0f, 0f)
     }
 
-    fun apply(sh: android.graphics.RuntimeShader, seedA: Float, seedB: Float, size: Float, cell: Float, core: Float, rounding: Float, spread: Float) {
+    fun apply(sh: ShaderInputs, seedA: Float, seedB: Float, size: Float, cell: Float, core: Float, rounding: Float, spread: Float) {
         val k = listOf(seedA, seedB, size, cell, core, rounding, spread)
         // (at rest only the shown cover's rows are read: a change's table does for the cover it brought)
         val b = built?.takeIf { it.key == k || seedA == seedB && it.key.subList(1, 7) == k.subList(1, 7) }
             ?: (ready?.takeIf { it.key == k } ?: build(seedA, seedB, size, cell, core, rounding, spread)).also { built = it; ready = null }
-        sh.setInputBuffer("rimT", b.shader)
+        sh.setPicture("rimT", b.picture)
         sh.setFloatUniform("rimU", b.u)
     }
 
@@ -1684,12 +1738,15 @@ internal class RimTable {
         rows.keys.retainAll { it[0] == seedA || it[0] == seedB }
         val px = IntArray(1024 * rowsPer * 2)
         System.arraycopy(a, 0, px, 0, a.size); System.arraycopy(b, 0, px, a.size, b.size)
-        val table = Bitmap.createBitmap(px, 1024, rowsPer * 2, Bitmap.Config.ARGB_8888)
-        val shader = android.graphics.BitmapShader(table, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP).apply {
-            filterMode = android.graphics.BitmapShader.FILTER_MODE_NEAREST
-        }
-        return Built(listOf(seedA, seedB, size, cell, core, rounding, spread), shader,
+        return Built(listOf(seedA, seedB, size, cell, core, rounding, spread), tablePicture(Bitmap.createBitmap(px, 1024, rowsPer * 2, Bitmap.Config.ARGB_8888)),
             floatArrayOf(nSide.toFloat(), nCorner.toFloat(), rowsPer.toFloat(), 0f))
+    }
+}
+
+/** A table of numbers kept in a bitmap, read as they are. */
+private fun tablePicture(table: Bitmap) = ShaderPicture(table, smooth = false, raw = true) {
+    android.graphics.BitmapShader(table, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP).apply {
+        if (android.os.Build.VERSION.SDK_INT >= 33) filterMode = android.graphics.BitmapShader.FILTER_MODE_NEAREST
     }
 }
 
@@ -1713,6 +1770,14 @@ internal class CoverInk(val key: String, private val bitmap: Bitmap) {
         val (origin, extent) = crop
         val sq = Bitmap.createBitmap(bitmap, origin.x, origin.y, extent.width, extent.height)
         return if (sq.width == w && sq.height == w) sq else Bitmap.createScaledBitmap(sq, w, w, true)
+    }
+    private var printed: ShaderPicture? = null
+    private var printedSide = -1f
+    /** The picture over a box [side] px wide, for the shader. */
+    fun picture(side: Float): ShaderPicture {
+        printed?.let { if (printedSide == side) return it }
+        val (origin, extent) = crop
+        return ShaderPicture(bitmap, extent.width / side, extent.height / side, origin.x.toFloat(), origin.y.toFloat()) { shader(side) }.also { printed = it; printedSide = side }
     }
     /** The picture over a box [side] px wide, smoothly sampled. */
     fun shader(side: Float): android.graphics.Shader {
@@ -1753,6 +1818,20 @@ private fun DrawScope.drawStillErosion(art: CoverInk, band: Float, cell: Float, 
         c.restore()
     }
     if (mark && art.opaque) drawImage(marker, blendMode = BlendMode.DstIn)
+}
+
+/** The part of the picture that is whole ([inset] px in from its box, its corners [round]), plainly. */
+private fun DrawScope.drawWhole(art: CoverInk, inset: Float, round: Float, filter: ColorFilter?, surface: Boolean, bg: Color) {
+    val w = IntSize(size.width.roundToInt(), size.height.roundToInt())
+    val part = androidx.compose.ui.graphics.Path().apply {
+        addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(inset, inset, size.width - inset, size.height - inset), androidx.compose.ui.geometry.CornerRadius(round)))
+    }
+    clipPath(part) {
+        inLayer(Rect(Offset.Zero, size)) {
+            drawImage(art.image, art.crop.first, art.crop.second, dstSize = w, colorFilter = filter, filterQuality = FilterQuality.Medium)
+            if (surface) { drawRect(bg.copy(alpha = 1f), blendMode = multiplyBlend); drawRect(paperGrainBrush(), blendMode = multiplyBlend) }
+        }
+    }
 }
 
 /** How long a change of covers takes before Android 13 (grain by grain, see LegacyGrain), ms. */

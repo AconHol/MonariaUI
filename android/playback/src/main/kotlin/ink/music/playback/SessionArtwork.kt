@@ -8,6 +8,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.BitmapLoader
@@ -18,13 +19,36 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import ink.music.core.model.AppSettings
 import ink.music.core.model.ThemeId
+import ink.music.playback.usb.UsbRoute
+import ink.music.playback.usb.VOLUME_STEPS
 
 private const val TINTED_ARTWORK = "ink-artwork"
+@OptIn(UnstableApi::class)
+private val USB_VOLUME = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMaxVolume(VOLUME_STEPS).build()
 
 @OptIn(UnstableApi::class)
 internal class SessionArtworkPlayer(player: Player) : ForwardingSimpleBasePlayer(player) {
     private var tint: ThemeId? = null
     private var lyric: String? = null
+
+    private var usbVolume: Int? = null
+    private var usb: UsbRoute? = null
+
+    /** The volume of the USB DAC that plays, null while the phone's own applies: the volume keys go here, with the screen off as well. */
+    fun setUsbVolume(step: Int?, route: UsbRoute) {
+        if (usbVolume == step) return
+        usbVolume = step; usb = route
+        invalidateState()
+    }
+
+    override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int) = onUsb({ super.handleSetDeviceVolume(deviceVolume, flags) }) { it.changeVolume(deviceVolume) }
+    override fun handleIncreaseDeviceVolume(flags: Int) = onUsb({ super.handleIncreaseDeviceVolume(flags) }, UsbRoute::volumeUp)
+    override fun handleDecreaseDeviceVolume(flags: Int) = onUsb({ super.handleDecreaseDeviceVolume(flags) }, UsbRoute::volumeDown)
+    private inline fun onUsb(otherwise: () -> ListenableFuture<*>, change: (UsbRoute) -> Unit): ListenableFuture<*> {
+        val route = usb.takeIf { usbVolume != null } ?: return otherwise()
+        change(route)
+        return Futures.immediateVoidFuture()
+    }
 
     /** Current lyric line for the notification and lock screen, or null for the normal artist line. */
     fun setLyric(line: String?) {
@@ -51,7 +75,7 @@ internal class SessionArtworkPlayer(player: Player) : ForwardingSimpleBasePlayer
     }
 
     override fun getState(): State {
-        val state = super.getState()
+        val state = super.getState().withUsbVolume()
         val theme = tint
         val line = lyric
         val original = state.currentMetadata.artworkUri
@@ -70,6 +94,13 @@ internal class SessionArtworkPlayer(player: Player) : ForwardingSimpleBasePlayer
             metadata.setTitle(if (artist.isNullOrBlank()) title else "$title - $artist").setArtist(line).setSubtitle(line)
         }
         return state.buildUpon().setPlaylist(state.timeline, state.currentTracks, metadata.build()).build()
+    }
+
+    private fun State.withUsbVolume(): State {
+        val step = usbVolume ?: return this
+        val keys = availableCommands.buildUpon().addAll(Player.COMMAND_GET_DEVICE_VOLUME, Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS,
+            Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS).build()
+        return buildUpon().setAvailableCommands(keys).setDeviceInfo(USB_VOLUME).setDeviceVolume(step).setIsDeviceMuted(step == 0).build()
     }
 }
 

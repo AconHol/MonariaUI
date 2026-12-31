@@ -446,7 +446,7 @@ fun TrackMenu(nav: Nav, t: Track) {
     var wantPick by remember { mutableStateOf(false) }
     LaunchedEffect(wantPick, mine) { if (wantPick && mine != null) { wantPick = false; picking = true } }
     run {
-        Column(Modifier.fillMaxWidth().background(p.bg).tap { }.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp)) {
+        Column(Modifier.fillMaxWidth().background(p.bg).still().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                 Cover(t.album.coverUrl, 44.dp)
                 Column(Modifier.weight(1f)) { Txt(t.name, 15.sp, weight = FontWeight.Bold, family = ink.headFont); Txt("${t.artistText} · ${t.album.name}", 11.sp, color = p.mu) }
@@ -531,6 +531,11 @@ fun TrackMenu(nav: Nav, t: Track) {
                     }
                 }
                 if (nav.top == Route.Recent) item(Ic.close, tx("从最近播放移除")) { scope.launch { b.user.removeRecent(t.id); close() } }
+                if (nav.top == Route.Listening) {
+                    var sure by remember(t.id) { mutableStateOf(false) }
+                    LaunchedEffect(sure) { if (sure) { kotlinx.coroutines.delay(3000); sure = false } }
+                    Refresh(sure) { s -> item(Ic.trash, if (s) tx("确认删除") else tx("删除这首歌的听歌记录")) { if (s) scope.launch { b.record.removeSongs(t); close() } else sure = true } }
+                }
                 item(Ic.play, tx("下一首播放")) { b.playback.playNext(t); close() }
                 // (they could not be read: read them again, and the list, or why not, comes in when that is done)
                 if (own && Feature.EDIT_PLAYLISTS in cur) item(Ic.plus, tx("加到歌单")) { when (mine) { null -> wantPick = true; is Outcome.Failure -> { minePass++; wantPick = true }; else -> picking = true } }
@@ -605,7 +610,7 @@ private fun PlaybackRatePanel(control: PlaybackRateControl, onBack: () -> Unit) 
     val title = tx("播放速度")
     Column(Modifier.fillMaxWidth().padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).rule(p.fa, dotted = ink.isC), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).tap(onBack), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(42.dp).fingerOnly().tap(onBack), contentAlignment = Alignment.Center) {
                 Txt("‹", 26.sp, color = p.fg)
             }
             Txt(title, 15.sp, weight = FontWeight.Bold, family = ink.headFont, modifier = Modifier.weight(1f))
@@ -619,6 +624,7 @@ private fun PlaybackRatePanel(control: PlaybackRateControl, onBack: () -> Unit) 
                 if (selected == null) false else { control.setPlaybackRate(selected); true }
             }
         }.seekable(drag, 3750L) { offset -> control.setPlaybackRate(MIN_PLAYBACK_RATE + offset / 1000f) }
+            .barKeys { control.setPlaybackRate((kotlin.math.round(rate * 20) + it).div(20f).coerceIn(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE)) }
             .drawBehind {
                 val y = size.height / 2f
                 val end = size.width * progress
