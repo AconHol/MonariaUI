@@ -16,6 +16,9 @@ import android.opengl.GLUtils
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -29,6 +32,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.viewinterop.AndroidView
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -71,7 +75,7 @@ val multiplyBlend: BlendMode = if (Build.VERSION.SDK_INT >= 29) BlendMode.Multip
 val LocalLegacyScreen = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** Which of the panel shaders to run (see ScreenSim's SIM, INK and SIM_INK). */
-internal class LegacyLook(val sim: Boolean, val tex: Boolean, val mode: Int, val cell: Int, val ink: Color, val paper: Color, val colour: Boolean) {
+internal data class LegacyLook(val sim: Boolean, val tex: Boolean, val mode: Int, val cell: Int, val ink: Color, val paper: Color, val colour: Boolean) {
     /** What the shaders would work out of the ink and the paper alone, the same for every pixel of the screen: once, here. */
     val fixed: Map<String, FloatArray> = run {
         fun g(v: Float) = Math.pow(maxOf(v, 0f).toDouble(), 1.0 / 2.2)
@@ -99,29 +103,68 @@ internal fun LegacyScreenHost(look: LegacyLook?, modifier: Modifier, content: @C
     }, update = { it.setLook(look) }, onRelease = { it.release() })
 }
 
+/**
+ * The main thread, for what must not wait: a message sent the plain way is held back from the moment the page is to be
+ * drawn again until it has been, so an effect's finished picture just missed the frame it was there for, each time.
+ */
+internal fun promptMain(): Handler = Looper.getMainLooper().let { if (Build.VERSION.SDK_INT >= 28) Handler.createAsync(it) else Handler(it) }
+
+/** What the pages are in while the panel shader runs over them. Main thread. */
+internal interface PanelHost {
+    /**
+     * Only [parts] of what the pages show (px from their top left) are to change, and nothing has to draw for it: an
+     * effect's next picture. False: not now, the page is to be drawn again as for anything else.
+     */
+    fun changed(parts: List<IntRect>): Boolean
+}
+
+/** The [PanelHost] round [view], if there is one. */
+internal fun panelOf(view: View): PanelHost? { var p = view.parent; while (p != null && p !is PanelHost) p = p.parent; return p as PanelHost? }
+
+/** What goes to OpenGL with a picture of the pages: how to show it; which [parts] of it are new (null: all of it); whether the result is [kept] for the next that brings only parts. */
+private class Handed(val look: LegacyLook, val parts: List<IntRect>?, val kept: Boolean)
+
 @SuppressLint("ViewConstructor")
-private class GlScreenLayout(context: Context) : FrameLayout(context) {
+private class GlScreenLayout(context: Context) : FrameLayout(context), PanelHost {
     val content = ComposeView(context)
     private var output: TextureView? = null
     private val gl = GlPanel()
+    private var look: LegacyLook? = null
     private var redirect = false
     /** A picture has come through the panel: until then the content shows as it is. */
     private var seen = false
+    /** What changed in the content since it was last handed over: all of it, or only these parts. */
+    private var whole = true
+    private val parts = ArrayList<IntRect>()
+    /** OpenGL keeps the last result, so that parts can be laid over it. */
+    private var kept = false
+    /** Whole pictures still to follow, one after another. */
+    private var rounds = 0
+    private var handedAt = 0L
+    private var watched = false
+    private var lost = 0
+    /** How many times the window has drawn this. */
+    private var drawn = 0
 
     init { addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
 
-    fun setLook(look: LegacyLook?) {
-        if (look != null) { gl.setLook(look); if (output == null) open() } else if (output != null) close()
+    fun setLook(to: LegacyLook?) {
+        if (to == look) return
+        look = to
+        if (to != null) { if (output == null) open() else redraw() } else if (output != null) close()
     }
+
+    private fun redraw() { whole = true; invalidate() }
 
     private fun open() {
         val out = TextureView(context)
         out.isOpaque = true
         out.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                gl.start(st, w, h) { post { if (output === out) { redirect = true; invalidate() } } }
+                gl.start(st, w, h, next = { if (redirect) { if (gl.missed) whole = true; invalidate() } }) { if (output === out) { redirect = true; kept = false; redraw() } }
             }
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = gl.resize(w, h) { post { invalidate() } }
+            // (the first pictures after it may still go into buffers of the old size: a few more follow)
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = gl.resize(w, h) { kept = false; rounds = 3; redraw() }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { if (output === out || output == null) { redirect = false; seen = false; gl.stop() }; return true }
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) { if (output === out && redirect && !seen) { seen = true; invalidate() } }
         }
@@ -141,30 +184,120 @@ private class GlScreenLayout(context: Context) : FrameLayout(context) {
     // it into the GL input again); Compose reports every layer change here, property-only ones included.
     // Only the content's: a new picture from the panel shader is a change of [output], and answering that with another
     // round kept the whole of it running at full speed with nothing moving on screen.
-    override fun onDescendantInvalidated(child: View, target: View) { super.onDescendantInvalidated(child, target); if (redirect && child === content) invalidate() }
+    override fun onDescendantInvalidated(child: View, target: View) { super.onDescendantInvalidated(child, target); if (child === content) { whole = true; if (redirect) invalidate() } }
 
-    // the content draws into the GL input surface instead of the window; everything else (the output) as usual
+    override fun changed(parts: List<IntRect>): Boolean {
+        if (!redirect || !seen || gl.input == null) return false
+        if (!whole) this.parts += parts
+        invalidate()
+        return true
+    }
+
+    /**
+     * The content draws into the GL input surface instead of the window; everything else (the output) as usual.
+     *
+     * No more than one picture of it waits there. A surface has few buffers, and when none is free the system gives the
+     * surface up for good: on Android 10 after waiting half a second for one, on 11 and 12 at once (there it also throws
+     * away a picture still waiting when the next comes, which parts of one could not bear). The page then stood still,
+     * though it still answered to touch. So while one waits, what changes is left for the next, which follows as
+     * soon as OpenGL has taken it; and nobody has to wait for anybody.
+     */
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
         if (child !== content) return super.drawChild(canvas, child, drawingTime)
         val s = gl.input
-        if (!redirect || s == null) {
-            // not ready yet: the content shows as it is (the output view is still blank)
-            return super.drawChild(canvas, child, drawingTime)
-        }
-        val c = try { s.lockHardwareCanvas() } catch (_: Exception) { postInvalidateDelayed(50); return super.drawChild(canvas, child, drawingTime) }
+        val l = look
+        // (not ready yet: the content shows as it is, the output view is still blank)
+        if (!redirect || s == null || l == null) return super.drawChild(canvas, child, drawingTime)
+        fun plain() = if (seen) false else super.drawChild(canvas, child, drawingTime)
+        if (seen && !whole && parts.isEmpty()) return false
+        if (gl.waits) { gl.again = true; if (gl.waits) return plain(); gl.again = false }
+        if (gl.missed) { gl.missed = false; whole = true }
+        val now = SystemClock.uptimeMillis()
+        val step = if (l.mode == 0) 1 else l.cell
+        val only = if (whole || !kept || gl.keepsNothing) null else parts.map { it.grown(step, width, height) }.filter { it.width > 0 && it.height > 0 }
+            .takeIf { p -> p.sumOf { it.width.toLong() * it.height } < width.toLong() * height * 3 / 4 }
+        if (only != null && only.isEmpty()) { parts.clear(); return plain() }
+        val c = try { s.lockHardwareCanvas() } catch (_: Exception) { renew(); return super.drawChild(canvas, child, drawingTime) }
+        // (the result is kept only where parts alone were new: it costs a copy each time)
+        kept = !whole
+        gl.hand(Handed(l, only, kept))
+        whole = rounds > 0; parts.clear()
+        if (rounds > 0) { rounds--; gl.again = true }
         try {
+            if (only != null) c.clipRect(only.minOf { it.left }, only.minOf { it.top }, only.maxOf { it.right }, only.maxOf { it.bottom })
             c.drawColor(0, PorterDuff.Mode.CLEAR)
             super.drawChild(c, child, drawingTime)
         } finally { s.unlockCanvasAndPost(c) }
-        return if (seen) false else super.drawChild(canvas, child, drawingTime)
+        handedAt = now
+        watchOn()
+        return plain()
+    }
+
+    private fun IntRect.grown(step: Int, w: Int, h: Int) = IntRect(
+        (Math.floorDiv(left - 1, step) * step).coerceIn(0, w), (Math.floorDiv(top - 1, step) * step).coerceIn(0, h),
+        (-Math.floorDiv(-(right + 1), step) * step).coerceIn(0, w), (-Math.floorDiv(-(bottom + 1), step) * step).coerceIn(0, h))
+
+    /** A picture that never arrives is one the system did not draw: its surface is gone, and only a new one helps. */
+    private val watch = object : Runnable {
+        override fun run() {
+            watched = false
+            if (!redirect || !gl.waits) { lost = 0; return }
+            // (nothing is drawn while the app is out of sight: see onWindowVisibilityChanged)
+            if (windowVisibility != VISIBLE) return
+            watched = true
+            val left = LOST_MS - (SystemClock.uptimeMillis() - handedAt)
+            if (left > 0) { postDelayed(this, left); return }
+            // (OpenGL's thread may only be busy, with a shader it had never made before: it answers when it is through)
+            val since = handedAt; val then = drawn
+            var answered = false
+            gl.ask {
+                answered = true; watched = false
+                if (redirect && gl.waits) { if (handedAt == since) renew() else watchOn() }
+            }
+            // (never, though the window goes on drawing: it takes what OpenGL finished each time, so that is not what it waits for)
+            postDelayed(object : Runnable {
+                var tries = 0
+                override fun run() {
+                    if (answered || !redirect || windowVisibility != VISIBLE) return
+                    if (glEffects && drawn - then >= 3 && ++tries > 3) GlFx.fail("the panel stands still") else { invalidate(); postDelayed(this, STUCK_MS / 4) }
+                }
+            }, STUCK_MS / 4)
+        }
+    }
+
+    private fun watchOn() { if (!watched) { watched = true; postDelayed(watch, LOST_MS) } }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE && redirect && gl.waits) { handedAt = SystemClock.uptimeMillis(); watchOn() }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) { drawn++; super.dispatchDraw(canvas) }
+
+    private fun renew() {
+        if (++lost > 3) { if (glEffects) GlFx.fail("no surface for the panel"); return }
+        gl.renew { kept = false; redraw() }
     }
 
     fun release() { redirect = false; gl.stop() }
+
+    private companion object { const val LOST_MS = 900L; const val STUCK_MS = 6000L }
 }
 
 /** The GL side: one thread, the content as an external texture, the panel shader drawn into the TextureView. */
 private class GlPanel {
     @Volatile var input: Surface? = null; private set
+    /** A picture of the content is on its way, not taken yet. */
+    @Volatile var waits = false; private set
+    /** Main thread: something changed while it was; it is to hear when the picture is taken. */
+    @Volatile var again = false
+    @Volatile private var handed: Handed? = null
+    private var next: () -> Unit = {}
+    /** A picture did not come through: everything is to be drawn again. */
+    @Volatile var missed = false
+    /** There is no room for the last result here (the device cannot draw into a texture of that kind). */
+    @Volatile var keepsNothing = false; private set
+    private val main = promptMain()
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -172,41 +305,53 @@ private class GlPanel {
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var inputTexture: SurfaceTexture? = null
     private var oes = 0; private var toner = 0
+    private var keptTexture = 0; private var keptRoom = 0; private var keptW = 0; private var keptH = 0
     private class Program(val id: Int) { private val at = HashMap<String, Int>(); fun at(name: String) = at.getOrPut(name) { GLES20.glGetUniformLocation(id, name) } }
     private var programs = HashMap<Int, Program>()
     private var w = 1; private var h = 1
-    @Volatile private var look: LegacyLook? = null
     private val matrix = FloatArray(16)
     private val quad: java.nio.FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
 
-    fun setLook(l: LegacyLook) { look = l; handler?.post { draw() } }
+    /** Main thread, before the picture it goes with is drawn. */
+    fun hand(it: Handed) { handed = it; waits = true }
 
-    fun start(out: SurfaceTexture, width: Int, height: Int, ready: () -> Unit) {
+    /** Runs [then] on the main thread once OpenGL's has done all it was asked so far. */
+    fun ask(then: () -> Unit) { handler?.post { main.post(then) } }
+
+    /** [next]: a picture was taken and there is more ([again]). [ready]: there is an [input]. Both on the main thread. */
+    fun start(out: SurfaceTexture, width: Int, height: Int, next: () -> Unit, ready: () -> Unit) {
         stop()
-        if (glEffects) { GlEffects.trying(); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ GlEffects.fine() }, 2500) }
-        val t = HandlerThread("ink-gl").also { it.start() }
-        thread = t; handler = Handler(t.looper)
+        this.next = next
+        if (glEffects) { GlEffects.trying(); Handler(Looper.getMainLooper()).postDelayed({ GlEffects.fine() }, 2500) }
+        val t = HandlerThread("ink-gl", Process.THREAD_PRIORITY_DISPLAY).also { it.start() }
+        thread = t; val hd = Handler(t.looper); handler = hd
         w = width; h = height
-        handler?.post {
-            if (!setUp(out)) return@post
-            val st = SurfaceTexture(oes).apply { setDefaultBufferSize(w, h); setOnFrameAvailableListener({ draw() }, handler) }
-            inputTexture = st
-            input = Surface(st)
-            ready()
-        }
+        hd.post { if (setUp(out)) open(hd, ready) }
+    }
+
+    private fun open(hd: Handler, ready: () -> Unit) {
+        val st = SurfaceTexture(oes).apply { setDefaultBufferSize(w, h); setOnFrameAvailableListener({ from -> if (from === inputTexture) arrived() }, hd) }
+        inputTexture = st
+        val s = Surface(st)
+        main.post { if (handler === hd) { input = s; waits = false; again = false; ready() } else s.release() }
+    }
+
+    /** A new surface for the content in the place of one the system no longer draws into. */
+    fun renew(ready: () -> Unit) {
+        val hd = handler ?: return
+        input?.release(); input = null
+        hd.post { if (window != EGL14.EGL_NO_SURFACE) { inputTexture?.release(); inputTexture = null; contentTexture(); open(hd, ready) } }
     }
 
     /** [then]: the content is to be drawn again, at the new size. */
     fun resize(width: Int, height: Int, then: () -> Unit) {
-        // (the first pictures after it may still go into buffers of the old size: a few more follow)
-        handler?.post { w = width; h = height; inputTexture?.setDefaultBufferSize(w, h); more = 3; then() }
+        handler?.post { w = width; h = height; inputTexture?.setDefaultBufferSize(w, h); main.post(then) }
     }
-    private var more = 0
 
     fun stop() {
         val hd = handler ?: return
-        input = null
+        input?.release(); input = null; waits = false; again = false; missed = false; handed = null
         hd.post {
             inputTexture?.release(); inputTexture = null
             if (display != EGL14.EGL_NO_DISPLAY) {
@@ -215,7 +360,7 @@ private class GlPanel {
                 EGL14.eglDestroyContext(display, context); EGL14.eglTerminate(display)
             }
             display = EGL14.EGL_NO_DISPLAY; context = EGL14.EGL_NO_CONTEXT; window = EGL14.EGL_NO_SURFACE
-            programs.clear(); oes = 0; toner = 0
+            programs.clear(); oes = 0; toner = 0; keptTexture = 0; keptRoom = 0; keptW = 0; keptH = 0
         }
         thread?.quitSafely(); thread = null; handler = null
     }
@@ -230,18 +375,43 @@ private class GlPanel {
         context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
         window = EGL14.eglCreateWindowSurface(display, configs[0], out, intArrayOf(EGL14.EGL_NONE), 0)
         if (!EGL14.eglMakeCurrent(display, window, window, context)) return false
-        val tex = IntArray(2); GLES20.glGenTextures(2, tex, 0); oes = tex[0]; toner = tex[1]
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
-        for (p in intArrayOf(GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_TEXTURE_MAG_FILTER)) GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, p, GLES20.GL_NEAREST)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        contentTexture()
         // the toner tile (96 px, not a power of two: wrapped in the shader, clamped here)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, toner)
-        for (p in intArrayOf(GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_TEXTURE_MAG_FILTER)) GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, p, GLES20.GL_NEAREST)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        toner = plainTexture()
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, freshInkTile().asAndroidBitmap(), 0)
         return true
+    }
+
+    private fun contentTexture() {
+        if (oes != 0) GLES20.glDeleteTextures(1, intArrayOf(oes), 0)
+        val id = IntArray(1); GLES20.glGenTextures(1, id, 0); oes = id[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
+        pixels(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+    }
+    private fun plainTexture(): Int {
+        val id = IntArray(1); GLES20.glGenTextures(1, id, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+        pixels(GLES20.GL_TEXTURE_2D)
+        return id[0]
+    }
+    /** Read pixel by pixel, not past the edge. */
+    private fun pixels(target: Int) {
+        for (p in intArrayOf(GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_TEXTURE_MAG_FILTER)) GLES20.glTexParameteri(target, p, GLES20.GL_NEAREST)
+        for (p in intArrayOf(GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_TEXTURE_WRAP_T)) GLES20.glTexParameteri(target, p, GLES20.GL_CLAMP_TO_EDGE)
+    }
+
+    /** Room for the last result, at the size there is now. */
+    private fun keepRoom(): Boolean {
+        if (keptRoom != 0 && keptW == w && keptH == h) return true
+        if (keptRoom != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(keptRoom), 0); GLES20.glDeleteTextures(1, intArrayOf(keptTexture), 0) }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        keptTexture = plainTexture()
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        val f = IntArray(1); GLES20.glGenFramebuffers(1, f, 0); keptRoom = f[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, keptRoom)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, keptTexture, 0)
+        keptW = w; keptH = h
+        return GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
     }
 
     private fun program(kind: Int): Program = programs.getOrPut(kind) {
@@ -253,21 +423,34 @@ private class GlPanel {
         }
         val p = GLES20.glCreateProgram()
         GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, GlShaders.VERTEX))
-        GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, GlShaders.HEADER + when (kind) { 0 -> GlShaders.SIM; 1 -> GlShaders.INK; else -> GlShaders.SIM_INK }))
+        GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, when (kind) { 0 -> GlShaders.HEADER + GlShaders.SIM; 1 -> GlShaders.HEADER + GlShaders.INK; 2 -> GlShaders.HEADER + GlShaders.SIM_INK; else -> GlShaders.COPY }))
         GLES20.glBindAttribLocation(p, 0, "pos")
         GLES20.glLinkProgram(p)
         Program(p)
     }
 
-    private fun draw() {
+    /** The content's next picture is there: its place is free again as soon as it is taken, before anything is drawn with it. */
+    private fun arrived() {
         val st = inputTexture ?: return
-        val l = look ?: return
-        if (window == EGL14.EGL_NO_SURFACE) return
-        runCatching { st.updateTexImage() }.onFailure { return }
+        val taken = runCatching { st.updateTexImage() }.isSuccess
+        val it = handed
+        if (it != null && it.kept && taken && window != EGL14.EGL_NO_SURFACE && !keepRoom()) keepsNothing = true
+        if (!taken) missed = true
+        waits = false
+        if (again || missed) { again = false; main.post(next) }
+        if (!taken || it == null || window == EGL14.EGL_NO_SURFACE) return
+        // (parts of a page of another size: all of the new one follows)
+        if (it.parts != null && (keptW != w || keptH != h)) return
         st.getTransformMatrix(matrix)
-        val kind = if (l.sim && l.tex && l.mode == 0) 2 else if (l.sim) 0 else 1
-        val p = program(kind)
-        GLES20.glViewport(0, 0, w, h)
+        draw(it)
+        EGL14.eglSwapBuffers(display, window)
+    }
+
+    private fun draw(it: Handed) {
+        val l = it.look
+        val keeps = (it.kept || it.parts != null) && !keepsNothing
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, if (keeps) keptRoom else 0)
+        val p = program(if (l.sim && l.tex && l.mode == 0) 2 else if (l.sim) 0 else 1)
         GLES20.glUseProgram(p.id)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
         GLES20.glUniform1i(p.at("content"), 0)
@@ -281,11 +464,24 @@ private class GlPanel {
         GLES20.glUniform4f(p.at("ink"), l.ink.red, l.ink.green, l.ink.blue, 1f)
         GLES20.glUniform4f(p.at("paper"), l.paper.red, l.paper.green, l.paper.blue, 1f)
         for ((name, v) in l.fixed) if (v.size == 3) GLES20.glUniform3f(p.at(name), v[0], v[1], v[2]) else GLES20.glUniform1f(p.at(name), v[0])
+        val parts = it.parts
+        if (parts == null) fill(0, 0, w, h) else for (r in parts) fill(r.left, h - r.bottom, r.width, r.height)
+        if (!keeps) return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        val copy = program(3)
+        GLES20.glUseProgram(copy.id)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, keptTexture)
+        GLES20.glUniform1i(copy.at("kept"), 2)
+        GLES20.glUniform2f(copy.at("size"), w.toFloat(), h.toFloat())
+        fill(0, 0, w, h)
+    }
+
+    /** Draws over a box of it, from its bottom left (the shaders go by the pixel, wherever the box is). */
+    private fun fill(x: Int, y: Int, bw: Int, bh: Int) {
+        GLES20.glViewport(x, y, bw, bh)
         GLES20.glEnableVertexAttribArray(0)
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        EGL14.eglSwapBuffers(display, window)
-        if (more > 0) { more--; handler?.post { draw() } }
     }
 }
 
@@ -298,6 +494,16 @@ internal object GlShaders {
 attribute vec2 pos;
 varying vec2 vPos;
 void main() { vPos = pos; gl_Position = vec4(pos, 0.0, 1.0); }
+"""
+    /** The last result as it is. */
+    const val COPY = """#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D kept;
+uniform vec2 size;
+void main() { gl_FragColor = texture2D(kept, gl_FragCoord.xy / size); }
 """
     const val HEADER = """#extension GL_OES_EGL_image_external : require
 #ifdef GL_FRAGMENT_PRECISION_HIGH

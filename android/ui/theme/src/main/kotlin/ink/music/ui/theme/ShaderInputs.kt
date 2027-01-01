@@ -57,7 +57,9 @@ class GlInputs : ShaderInputs {
     override fun setColorUniform(name: String, argb: Int) =
         setFloatUniform(name, (argb ushr 16 and 255) / 255f, (argb ushr 8 and 255) / 255f, (argb and 255) / 255f, (argb ushr 24) / 255f)
     override fun setPicture(name: String, picture: ShaderPicture) { pictures[name] = picture }
-    fun same(o: GlInputs): Boolean = values.size == o.values.size && pictures == o.pictures && values.all { (k, v) -> o.values[k]?.contentEquals(v) == true }
+    /** Whether [o] is the same, but for what is named in [but]. */
+    fun same(o: GlInputs, but: Set<String> = emptySet()): Boolean =
+        values.size == o.values.size && pictures == o.pictures && values.all { (k, v) -> k in but || o.values[k]?.contentEquals(v) == true }
     fun copyTo(o: GlInputs) {
         for ((k, v) in values) o.setFloatUniform(k, v)
         o.pictures.clear(); o.pictures.putAll(pictures)

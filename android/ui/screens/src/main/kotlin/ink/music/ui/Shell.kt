@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.boundsInWindow
@@ -75,6 +76,16 @@ fun ts(size: TextUnit, weight: FontWeight = FontWeight.Normal, family: FontFamil
                     color: Color = LocalInk.current.palette.fg, family: FontFamily = InkFonts.sans, maxLines: Int = 1,
                     align: androidx.compose.ui.text.style.TextAlign? = null) =
     InkText(s, ts(size, weight, family).let { if (align != null) it.copy(textAlign = align) else it }, modifier, color, maxLines)
+
+/** Lets a text stand out of its place by up to [out] on either side: a word a little too long for the place is not broken in the middle.
+ * For the fonts of A: the pixel font of C and D answers for its longest word with the width of the full text. */
+fun Modifier.wholeWords(out: Dp = 7.dp) = layout { text, place ->
+    val room = place.maxWidth
+    val words = text.minIntrinsicWidth(place.maxHeight).coerceIn(room, room + 2 * out.roundToPx())
+    val laid = text.measure(place.copy(minWidth = 0, maxWidth = words))
+    val width = minOf(laid.width, room)
+    layout(width, laid.height) { laid.place((width - laid.width) / 2, 0) }
+}
 
 fun Modifier.tap(onClick: () -> Unit) = this.then(KeyPlace()).clickable(interactionSource = null, indication = ink.music.ui.theme.InkPress, onClick = onClick)
 

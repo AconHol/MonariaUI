@@ -243,7 +243,7 @@ val EN: Map<String, String> = mapOf(
     "和《%s》相似的歌" to "Songs like “%s”",
     "相似歌曲" to "Similar songs",
     "听歌排行" to "Listening ranking",
-    "听歌时长" to "Listening time",
+    "听歌时长" to "Listening time", "我的下载" to "Downloads",
     "与其他应用同时播放" to "Play alongside other apps",
     "扬声器播放优化" to "Enhanced speaker playback",
     "USB 独占输出" to "Exclusive USB output", "USB 解码器" to "USB DAC", "未连接" to "Not connected", "已连接" to "Connected", "点按授权" to "Tap to allow",

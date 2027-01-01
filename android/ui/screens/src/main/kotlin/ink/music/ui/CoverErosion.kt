@@ -32,6 +32,8 @@ import ink.music.ui.theme.ShaderInputs
 import ink.music.ui.theme.ShaderPicture
 import ink.music.ui.theme.GlClock
 import ink.music.ui.theme.glEffects
+import ink.music.ui.theme.glPlace
+import ink.music.ui.theme.insideBox
 import ink.music.ui.theme.rememberGlPicture
 import ink.music.ui.theme.runtimeShaders
 import ink.music.ui.theme.warmGl
@@ -1362,7 +1364,7 @@ internal fun BorderlessPlayerCover(
         if (from != null) { l = min(l, -room); t = min(t, -room); r = max(r, s + room); b = max(b, s + room) }
         use(style, core, rounding, Rect(l, t, r, b), ::setUp)
     }
-    Canvas(modifier.size(side).pictureRect()) {
+    Canvas(modifier.size(side).pictureRect().glPlace(gl)) {
         tick.longValue
         val to = current ?: return@Canvas
         val from = if (changing) old else null
@@ -1443,14 +1445,20 @@ internal fun BorderlessPlayerCover(
             fun ask(at: Float) = current?.let { now ->
                 shaded(s, now, if (changing) old else null, at) { style, core, rounding, box, setUp ->
                     whole = if (hard) 0f else core; round = if (style == 1f) rounding else 0f
-                    gl.draw(glErosion(style == 1f, sandChange, mark), wholeBox(box.left, box.top, box.right, box.bottom)) { setUp(false, it, 0f) }
+                    // (with no change under way the cover stands still but for its edge: the whole part (its corners round),
+                    // or as far in as the worn edge reaches (see the shader's present); all of the hard square)
+                    val edgy = if (hard) 0f else if (style == 1f) core + rounding * .3f + 1f else erosionBand(s, dens) * (.7f + 2.3f * softness) + cell * .5f + 1f
+                    gl.draw(glErosion(style == 1f, sandChange, mark), wholeBox(box.left, box.top, box.right, box.bottom),
+                        hole = { if (changing) null else insideBox(edgy, edgy, s - edgy, s - edgy) }, filled = true) { setUp(false, it, 0f) }
                 }
             }
             clock.now = { ask(elapsed.floatValue) }
             ask(androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { elapsed.floatValue })
             // (its first picture takes a moment: until then the part that is whole, plainly)
-            if (!gl.has) drawWhole(from ?: to, whole, round, filter, ink.coverTint, ink.palette.bg)
-            else with(gl) { show(); if (mark && to.opaque && (from == null || from.opaque)) showMark() }
+            if (!gl.has) (from ?: to).let { art ->
+                drawWhole(art, whole, round, filter, ink.coverTint, ink.palette.bg)
+                if (mark && art.opaque) markInk(Rect(Offset.Zero, size)) { drawWhole(art, whole, round, filter, ink.coverTint, ink.palette.bg) }
+            } else with(gl) { show(mark && to.opaque && (from == null || from.opaque)) }
             return@Canvas
         }
         shaded(s, to, from, elapsed.floatValue) { style, core, rounding, box, setUp ->

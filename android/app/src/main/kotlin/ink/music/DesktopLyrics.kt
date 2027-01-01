@@ -22,6 +22,7 @@ import ink.music.core.contract.LyricsRepository
 import ink.music.core.contract.PlaybackController
 import ink.music.core.contract.SettingsRepository
 import ink.music.ui.DesktopLyricView
+import ink.music.ui.theme.keepDrawing
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 
@@ -72,7 +73,7 @@ object DesktopLyrics {
                 onClose = { scope.launch { settings.update { it.copy(desktopLyrics = false) } } },
                 onWidth = { w -> width(wm, v, lp, w) }, outsideTaps = outsideTaps.intValue)
         }
-        runCatching { wm.addView(v, lp); view = v; owner = o }.onFailure { o.stop() }
+        runCatching { wm.addView(v, lp); view = v; owner = o; v.keepDrawing() }.onFailure { o.stop() }
     }
 
     // where the user put it, kept for the next time; on a screen turned the other way it stays within that screen, and

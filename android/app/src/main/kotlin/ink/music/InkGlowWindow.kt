@@ -12,6 +12,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import ink.music.core.contract.PlaybackController
 import ink.music.core.contract.SettingsRepository
 import ink.music.ui.InkGlowOverlayView
+import ink.music.ui.theme.keepDrawing
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
@@ -82,7 +83,7 @@ object InkGlowWindow {
         val v = ComposeView(app)
         v.setViewTreeLifecycleOwner(o); v.setViewTreeSavedStateRegistryOwner(o)
         v.setContent { InkGlowOverlayView(playback, settings, alpha) }
-        runCatching { wm.addView(v, lp); view = v; owner = o }.onFailure { o.stop() }
+        runCatching { wm.addView(v, lp); view = v; owner = o; v.keepDrawing() }.onFailure { o.stop() }
     }
 
     private fun hide(app: Context) {

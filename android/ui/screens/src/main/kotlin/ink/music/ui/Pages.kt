@@ -1031,14 +1031,29 @@ fun LibraryPage(nav: Nav) {
     InkLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("我的")) { Box(Modifier.size(38.dp).tap { nav.go(Route.Settings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) } } }
         item {
-            Row(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-                val f = features()
-                listOfNotNull(Triple(Ic.folder, tx("本地音乐"), Route.Local), Triple(Ic.download, tx("下载"), Route.Downloads), Triple(Ic.clock, tx("最近播放"), Route.Recent),
-                    Triple(Ic.grains, tx("听歌时长"), Route.Listening),
-                    Triple(Ic.list, tx("听歌排行"), Route.Ranking).takeIf { Feature.LISTEN_RANKING in f },
-                    Triple(Ic.cloud, tx("我的云盘"), Route.Cloud).takeIf { Feature.CLOUD in f }).forEach { (icon, label, r) ->
-                    Column(Modifier.weight(1f).tap { nav.go(r) }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Icon(icon, size = 22.dp); Txt(label, 11.sp)
+            val f = features()
+            val entries = listOfNotNull(Triple(Ic.folder, tx("本地音乐"), Route.Local), Triple(Ic.download, tx("我的下载"), Route.Downloads), Triple(Ic.clock, tx("最近播放"), Route.Recent),
+                Triple(Ic.grains, tx("听歌时长"), Route.Listening),
+                Triple(Ic.list, tx("听歌排行"), Route.Ranking).takeIf { Feature.LISTEN_RANKING in f },
+                Triple(Ic.cloud, tx("我的云盘"), Route.Cloud).takeIf { Feature.CLOUD in f })
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                // Where the longest word would touch the one beside it (English on a narrow phone): A sets all the names a size
+                // smaller; the pixels of C and D cannot be made smaller, and each name takes the room of its longest word there.
+                val measurer = androidx.compose.ui.text.rememberTextMeasurer(); val density = androidx.compose.ui.platform.LocalDensity.current
+                val names = entries.map { it.second }; val gap = with(density) { 4.dp.toPx() }
+                val words = remember(names, density, ink.theme) {
+                    val style = if (ink.isA) ts(11.sp) else pixelSnapped(ts(11.sp, family = InkFonts.pixelCjk), density)
+                    names.map { name -> name.split(' ').maxOf { measurer.measure(it, style).size.width } }
+                }
+                val tight = words.max() > constraints.maxWidth / entries.size - gap
+                Row(Modifier.fillMaxWidth()) {
+                    entries.forEachIndexed { i, (icon, label, r) ->
+                        Column(Modifier.weight(if (tight && !ink.isA) words[i] + gap else 1f).tap { nav.go(r) }.padding(vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(icon, size = 22.dp)
+                            Txt(label, if (tight && ink.isA) 10.sp else 11.sp, if (tight && ink.isA) Modifier.wholeWords() else Modifier,
+                                maxLines = 2, align = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
                     }
                 }
             }

@@ -330,7 +330,7 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
         androidx.compose.runtime.SideEffect { host!!.build = build }
         return
     }
-    Canvas(modifier.onGloballyPositioned { val o = it.positionInWindow(); origin[0] = o.x; origin[1] = o.y }) {
+    Canvas(modifier.onGloballyPositioned { val o = it.positionInWindow(); origin[0] = o.x; origin[1] = o.y }.glPlace(gl)) {
         tick.longValue
         val ver = PictureRects.version.intValue
         val w = size.width; val h = size.height
@@ -339,12 +339,13 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
         else if (gl != null) {
             val ask = {
                 if (depthNow() <= 0f) gl.clear()
-                else gl.draw(WASH, wholeBox(0f, 0f, w, h), if (glass || cell > 0f) 1f else 2f, rim = { depthNow() * 1.6f + 1f }) { setUp(it, w, h) }
+                else gl.draw(WASH, wholeBox(0f, 0f, w, h), if (glass || cell > 0f) 1 else 2, hole = { (depthNow() * 1.6f + 2f).let { insideBox(it, it, w - it, h - it) } }) { setUp(it, w, h) }
             }
             clock.now = ask; ask()
         }
-        if (depth <= 0f) return@Canvas
-        val b = min(depth * 1.6f + 2f, min(w, h) / 2f)
+        // (OpenGL's pictures come by themselves, this is not drawn again for them: room for the deepest there can be)
+        if (if (gl != null) !gl.has else depth <= 0f) return@Canvas
+        val b = if (gl != null) min(w, h) / 2f else min(depth * 1.6f + 2f, min(w, h) / 2f)
         val ox = origin[0]; val oy = origin[1]
         // which pictures are on the page shown changes as a change of pages goes on, not only when they move
         var shownSig = 0
@@ -367,14 +368,8 @@ fun InkGlow(playing: Boolean, level: Float = 1f, modifier: Modifier = Modifier, 
         }
         // only the bands along the edges are drawn (the shader never reaches further in than 1.6 depths)
         fun drawBands() {
-            if (brush == null) {
-                // (OpenGL's picture, the same four bands of it)
-                if (gl != null) with(gl) {
-                    clipRect(0f, 0f, w, b) { over(multiplyBlend) }; clipRect(0f, h - b, w, h) { over(multiplyBlend) }
-                    clipRect(0f, b, b, h - b) { over(multiplyBlend) }; clipRect(w - b, b, w, h - b) { over(multiplyBlend) }
-                }
-                return
-            }
+            // (OpenGL's picture is these four bands)
+            if (brush == null) { if (gl != null) with(gl) { show(blend = multiplyBlend) }; return }
             drawRect(brush, Offset.Zero, androidx.compose.ui.geometry.Size(w, b), blendMode = multiplyBlend)
             drawRect(brush, Offset(0f, h - b), androidx.compose.ui.geometry.Size(w, b), blendMode = multiplyBlend)
             drawRect(brush, Offset(0f, b), androidx.compose.ui.geometry.Size(b, h - 2 * b), blendMode = multiplyBlend)
@@ -646,18 +641,18 @@ fun CoverDust(frame: Rect, playing: Boolean, level: Float = 1f, modifier: Modifi
         sh.setFloatUniform("pass", pass)
         sh.setFloatUniform("seamless", if (seamless) 1f else 0f)
     }
-    Canvas(modifier) {
+    Canvas(modifier.glPlace(gl)) {
         tick.longValue
         if (gl != null) {
             // Android 10 to 12: from here on the clock asks for the pictures (see GlClock)
             val ask = {
                 val lv = level * st.density
                 if (lv <= .01f || frame.isEmpty) gl.clear()
-                else now(lv).let { f -> gl.draw(CORONA, wholeBox(f.box.left, f.box.top, f.box.right, f.box.bottom)) { setUp(it, f, 0f) } }
+                else now(lv).let { f -> gl.draw(CORONA, wholeBox(f.box.left, f.box.top, f.box.right, f.box.bottom), hole = { insideBox(frame.left, frame.top, frame.right, frame.bottom) }) { setUp(it, f, 0f) } }
             }
             clock.now = ask; ask()
             // (the marker by blending: a grain there is whole, or too faint to carry it)
-            clipRect(frame.left, frame.top, frame.right, frame.bottom, ClipOp.Difference) { with(gl) { show(); if (marking()) showMark() } }
+            clipRect(frame.left, frame.top, frame.right, frame.bottom, ClipOp.Difference) { with(gl) { show(marking()) } }
             return@Canvas
         }
         val lv = level * st.density

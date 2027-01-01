@@ -31,19 +31,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.GraphicsContext
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
@@ -136,11 +141,18 @@ fun warmGl(vararg agsl: String) { if (glEffects) for (s in agsl) GlFx.run { GlFx
 /** The box of whole pixels round [l], [t], [r], [b]. */
 fun wholeBox(l: Float, t: Float, r: Float, b: Float) = IntRect(floor(l).toInt(), floor(t).toInt(), ceil(r).toInt(), ceil(b).toInt())
 
+/** The box of whole pixels inside [l], [t], [r], [b]; null: there is none. */
+fun insideBox(l: Float, t: Float, r: Float, b: Float): IntRect? =
+    IntRect(ceil(l).toInt(), ceil(t).toInt(), floor(r).toInt(), floor(b).toInt()).takeIf { it.width > 0 && it.height > 0 }
+
 /** The OpenGL side all of it shares: one thread, one context, the programs and the pictures they read. */
 @RequiresApi(29)
 internal object GlFx {
     private const val TAG = "InkGl"
-    val main = Handler(Looper.getMainLooper())
+    // (EGL_IMG_context_priority)
+    private const val CONTEXT_PRIORITY = 0x3100
+    private const val PRIORITY_LOW = 0x3103
+    val main = promptMain()
     private val thread by lazy { HandlerThread("ink-fx", Process.THREAD_PRIORITY_DISPLAY).apply { start() } }
     private val gl by lazy { Handler(thread.looper) }
     /** Waits for the GPU to finish a picture, so that neither the screen nor the next picture does. */
@@ -180,8 +192,12 @@ internal object GlFx {
         val configs = arrayOfNulls<EGLConfig>(1); val n = IntArray(1)
         if (!EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, n, 0) || n[0] == 0) return false
         config = configs[0]
-        val c = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
-        if (c == null || c == EGL14.EGL_NO_CONTEXT) return false
+        // (after the pages' own drawing, where the GPU can tell them apart: a picture that takes it several frames held up
+        // everything else on the screen, a list being scrolled too)
+        val after = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS).orEmpty().split(' ').contains("EGL_IMG_context_priority")
+        fun make(vararg more: Int) = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, *more, EGL14.EGL_NONE), 0)
+            ?.takeIf { it != EGL14.EGL_NO_CONTEXT }
+        val c = (if (after) make(CONTEXT_PRIORITY, PRIORITY_LOW) else null) ?: make() ?: return false
         idle = EGL14.eglCreatePbufferSurface(display, config, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
         if (!EGL14.eglMakeCurrent(display, idle, idle, c)) return false
         context = c
@@ -308,15 +324,23 @@ void main() { gl_Position = vec4(pos, 0.0, 1.0); }
 private class GlTarget {
     var w = 0; private set
     var h = 0; private set
+    private var roomySince = 0L
     private var reader: ImageReader? = null
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
-    @Volatile private var then: ((Image?, Bitmap?) -> Unit)? = null
+    private val then = AtomicReference<((Image?, Bitmap?) -> Unit)?>(null)
 
     /** Room for [nw] x [nh], kept from one picture to the next as long as it is about the size asked for. */
     fun begin(nw: Int, nh: Int): Boolean {
-        if (reader == null || nw > w || nh > h || nw.toLong() * nh * 4 < w.toLong() * h) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val roomy = ((nw + 127) / 128 * 128L) * ((nh + 127) / 128 * 128L) * 3 < w.toLong() * h * 2
+        if (!roomy) roomySince = 0L else if (roomySince == 0L) roomySince = now
+        // (much smaller now: only once that has lasted, for what grows and shrinks with the beat)
+        if (reader == null || nw > w || nh > h || roomy && now - roomySince > 2000) {
+            roomySince = 0L
+            val wait = then.getAndSet(null)
             drop()
-            w = (nw + 63) / 64 * 64; h = (nh + 63) / 64 * 64
+            then.set(wait)
+            w = (nw + 127) / 128 * 128; h = (nh + 127) / 128 * 128
             val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT)
             r.setOnImageAvailableListener({ done(it) }, GlFx.waiting)
             reader = r
@@ -333,14 +357,17 @@ private class GlTarget {
     /** Hands the picture over; [result] gets it on the main thread once the GPU is done with it (null: it went wrong). */
     fun end(result: (Image?, Bitmap?) -> Unit) {
         val e = GLES30.glGetError(); check(e == GLES30.GL_NO_ERROR) { "GL error $e" }
-        then = result
-        if (!EGL14.eglSwapBuffers(GlFx.display, window)) { then = null; GlFx.main.post { result(null, null) } }
+        then.set(result)
+        if (!EGL14.eglSwapBuffers(GlFx.display, window)) nothing()
         GlFx.current()
     }
 
+    /** Whoever waits for a picture hears that there is none. */
+    private fun nothing() { then.getAndSet(null)?.let { give -> GlFx.main.post { give(null, null) } } }
+
     private fun done(r: ImageReader) {
         val img = runCatching { r.acquireNextImage() }.getOrNull()
-        val give = then; then = null
+        val give = then.getAndSet(null)
         if (img == null) { if (give != null) GlFx.main.post { give(null, null) }; return }
         // (before Android 13 taking the image waits for the GPU by itself)
         if (Build.VERSION.SDK_INT >= 33) runCatching { img.fence.use { it.awaitForever() } }
@@ -356,6 +383,8 @@ private class GlTarget {
         window = EGL14.EGL_NO_SURFACE
         // (a bitmap still on screen holds on to its own memory)
         reader?.close(); reader = null; w = 0; h = 0
+        // (a closed reader tells nobody of the picture it still had: whoever asked for it waited for ever, and that effect stood still)
+        nothing()
     }
 }
 
@@ -376,6 +405,49 @@ private fun paint(layer: GraphicsLayer, bmp: Bitmap, src: IntRect, dst: IntRect)
             filterQuality = if (src.size == dst.size) FilterQuality.None else FilterQuality.Low)
     }
 
+/** Parts of a box of points, side by side in the buffer they are drawn into: where one lies there, px, and which part of the box it is. */
+internal class Tile(val at: IntOffset, val on: IntRect)
+
+/**
+ * All of [box], or (with a [hole] in it that is left out) what lies round it: the sides, cut so that they take little room.
+ * [k]: points a pixel; then each part has a pixel of what is next to it round it, for smoothing.
+ */
+internal class Tiles(box: IntRect, hole: IntRect?, private val k: Int) {
+    val all = ArrayList<Tile>()
+    val w: Int; val h: Int
+    /** What is left out, on whole pixels (null: nothing is). */
+    val hole: IntRect?
+    val edge = if (k == 1) 0 else 1
+    fun px(points: Int) = (points + k - 1) / k
+    init {
+        val o = hole?.intersect(box)?.let { r ->
+            // (its edges on whole pixels)
+            IntRect(box.left + px(r.left - box.left) * k, box.top + px(r.top - box.top) * k, box.left + (r.right - box.left) / k * k, box.top + (r.bottom - box.top) / k * k)
+        }?.takeIf { it.width > 0 && it.height > 0 && it.width.toLong() * it.height * 8 > box.width.toLong() * box.height }
+        this.hole = o
+        if (o == null) { all += Tile(IntOffset(edge, edge), box); w = px(box.width) + 2 * edge; h = px(box.height) + 2 * edge } else {
+            w = px(box.width) + 2 * edge
+            var y = 0
+            fun row(on: IntRect) { if (on.height > 0) { all += Tile(IntOffset(edge, y + edge), on); y += px(on.height) + 2 * edge } }
+            row(IntRect(box.left, box.top, box.right, o.top)); row(IntRect(box.left, o.bottom, box.right, box.bottom))
+            val lw = if (o.left > box.left) px(o.left - box.left) + 2 * edge else 0
+            val rw = if (box.right > o.right) px(box.right - o.right) + 2 * edge else 0
+            if (lw + rw > 0) {
+                val n = (w / (lw + rw)).coerceIn(1, 8)
+                val step = px((o.height + n - 1) / n) * k
+                for (i in 0 until n) {
+                    val t = o.top + i * step; val b = min(t + step, o.bottom)
+                    if (t >= b) break
+                    if (lw > 0) all += Tile(IntOffset(i * (lw + rw) + edge, y + edge), IntRect(box.left, t, o.left, b))
+                    if (rw > 0) all += Tile(IntOffset(i * (lw + rw) + lw + edge, y + edge), IntRect(o.right, t, box.right, b))
+                }
+                y += px(step) + 2 * edge
+            }
+            h = y
+        }
+    }
+}
+
 /** Something a shader draws by itself, over a box of its own. Main thread. See [rememberGlPicture]. */
 @RequiresApi(29)
 class GlPicture internal constructor(private val graphics: GraphicsContext, private val view: View) {
@@ -383,32 +455,40 @@ class GlPicture internal constructor(private val graphics: GraphicsContext, priv
     private val layer by held
     /** There is a picture to show (state). */
     var has by mutableStateOf(false); private set
-    /** What is shown (state): for drawing it another way than [show]. */
-    private var image: Made? by mutableStateOf(null)
-    private class Made(val bitmap: ImageBitmap, val size: IntSize, val box: IntRect)
-    private class Job(val agsl: String, val inputs: GlInputs, val box: IntRect, val k: Float, val rim: Int)
-    private val markLayer = lazy(LazyThreadSafetyMode.NONE) { graphics.createGraphicsLayer() }
-    private val target = GlTarget()
-    private val shown = Shown()
+    private class Job(val agsl: String, val inputs: GlInputs, val box: IntRect, val k: Int, val hole: IntRect?, val filled: Boolean)
+    /** One finished picture: where its parts lie in it. */
+    private class Made(val bitmap: Bitmap, val tiles: Tiles, val box: IntRect, val k: Int) { val hole get() = tiles.hole }
+    /** All of a picture, for the part of it that stands still ([hole]) while what is round it moves; what it was drawn with. */
+    private class Still(val made: Made, val agsl: String, val inputs: GlInputs, val hole: IntRect)
+    private var still: Still? = null
+    private var moving: Made? = null
+    /** What [moving] leaves out is what stands still. */
+    private var standing = false
+    private val stillTarget = GlTarget(); private val stillShown = Shown()
+    private val target = GlTarget(); private val shown = Shown()
     private val spare = ArrayList<GlInputs>()
     private var busy = false
     private var next: Job? = null
     /** What the picture shown (or being made) was drawn with: asked for the same again, there is nothing to do. */
     private var last: Job? = null
     private var gone = false
+    private var marked = false
+    private var blend = BlendMode.SrcOver
+    /** Where it is on the page: see [glPlace]. */
+    internal var place: LayoutCoordinates? = null
 
     /**
      * Draws [agsl] over [box] (whole pixels, the shader's own points) with what [fill] sets, as soon as OpenGL is free; asked
-     * again before that, only the last is drawn. [k]: points a pixel (2: half as fine, smoothed; for soft things). [rim]:
-     * nothing shows further than this (points) in from the box's edges, once [fill] is through: the rest is left out.
+     * again before that, only the last is drawn. [k]: points a pixel (2: half as fine, smoothed; for soft things). [hole],
+     * asked once [fill] is through: a part of the box where nothing shows, or ([filled]) where what shows does not
+     * change by any of [MOVING]: it is left out, or kept from the picture before.
      */
-    fun draw(agsl: String, box: IntRect, k: Float = 1f, rim: () -> Float = { Float.MAX_VALUE }, fill: (ShaderInputs) -> Unit) {
+    fun draw(agsl: String, box: IntRect, k: Int = 1, hole: () -> IntRect? = { null }, filled: Boolean = false, fill: (ShaderInputs) -> Unit) {
         if (gone || box.width <= 0 || box.height <= 0) return
         val i = next?.inputs ?: spare.removeLastOrNull() ?: GlInputs()
         fill(i)
         next = null
-        val deep = rim().let { if (it * 2 >= min(box.width, box.height)) 0 else ceil(it / k).toInt() + 1 }
-        val j = Job(agsl, i, box, k, deep)
+        val j = Job(agsl, i, box, k, hole(), filled)
         last?.let { if (it.agsl == agsl && it.box == box && it.k == k && it.inputs.same(i)) { spare.add(i); return } }
         if (busy) next = j else go(j)
     }
@@ -417,77 +497,141 @@ class GlPicture internal constructor(private val graphics: GraphicsContext, priv
         busy = true
         last?.let { spare.add(it.inputs) }
         last = j
+        val kept = j.filled && j.hole != null && still.let { it != null && it.agsl == j.agsl && it.hole == j.hole && it.inputs.same(j.inputs, MOVING) }
+        val all = j.filled && !kept
+        val tiles = Tiles(j.box, if (all) null else j.hole, j.k)
+        // (all of it stands still)
+        if (tiles.all.isEmpty()) { busy = false; if (moving != null) { moving = null; record(); tell(null) }; return }
+        // (all of it with a part that will stand still: that one stays, so it is made in a place of its own)
+        val stays = all && j.hole != null
+        val to = if (stays) stillTarget else target
         GlFx.run {
-            val w = ceil(j.box.width / j.k).toInt(); val h = ceil(j.box.height / j.k).toInt()
-            check(w <= GlFx.largest && h <= GlFx.largest) { "too large: $w x $h" }
+            check(tiles.w <= GlFx.largest && tiles.h <= GlFx.largest) { "too large: ${tiles.w} x ${tiles.h}" }
             val p = GlFx.program(j.agsl)
-            if (target.begin(w, h)) {
+            if (to.begin(tiles.w, tiles.h)) {
                 GlFx.use(p, j.inputs)
-                p.set("fxView", 0f, 0f, target.h.toFloat(), j.k)
-                p.set("fxFrom", j.box.left.toFloat(), j.box.top.toFloat())
-                val y = target.h - h; val r = j.rim
-                if (r == 0 || r * 2 >= min(w, h)) GlFx.fill(0, y, w, h)
-                else { GlFx.fill(0, y, w, r); GlFx.fill(0, y + h - r, w, r); GlFx.fill(0, y + r, r, h - 2 * r); GlFx.fill(w - r, y + r, r, h - 2 * r) }
-                target.end { img, bmp -> done(j, img, bmp, IntSize(w, h)) }
-            } else GlFx.main.post { done(j, null, null, IntSize.Zero) }
+                for (t in tiles.all) {
+                    val e = tiles.edge
+                    p.set("fxView", t.at.x.toFloat(), t.at.y.toFloat(), to.h.toFloat(), j.k.toFloat())
+                    p.set("fxFrom", t.on.left.toFloat(), t.on.top.toFloat())
+                    val h = tiles.px(t.on.height)
+                    GlFx.fill(t.at.x - e, to.h - t.at.y - h - e, tiles.px(t.on.width) + 2 * e, h + 2 * e)
+                }
+                to.end { img, bmp -> done(j, tiles, stays, img, bmp) }
+            } else GlFx.main.post { done(j, tiles, stays, null, null) }
         }
     }
 
-    private fun done(j: Job, img: Image?, bmp: Bitmap?, size: IntSize) {
+    private fun done(j: Job, tiles: Tiles, stays: Boolean, img: Image?, bmp: Bitmap?) {
         busy = false
-        if (gone) { runCatching { img?.close() }; free(); return }
-        if (img != null && bmp != null) {
-            paint(layer, bmp, IntRect(IntOffset.Zero, size), j.box)
-            if (markLayer.isInitialized()) mark(bmp, size, j.box)
-            shown.next(img)
+        // (taken off the page, or cleared, while it was made)
+        if (gone || last !== j) runCatching { img?.close() }
+        if (gone) { free(); return }
+        if (last === j && img != null && bmp != null) {
+            val m = Made(bmp, tiles, j.box, j.k)
+            val changed = changes(moving ?: still?.made, m)
+            if (stays) { still = Still(m, j.agsl, GlInputs().also { j.inputs.copyTo(it) }, j.hole!!); moving = null; stillShown.next(img) }
+            else { moving = m; standing = j.filled && m.hole != null; shown.next(img) }
+            val first = !has
+            record()
             has = true
-            image = Made(bmp.asImageBitmap(), size, j.box)
-            view.invalidate()
+            tell(if (first) null else changed)
         }
         next?.let { next = null; go(it) }
     }
 
-    /** What there is now. */
-    fun DrawScope.show() { if (has) drawLayer(layer) }
+    /** What is new on the page with [now] in the place of [was]. */
+    private fun changes(was: Made?, now: Made): List<IntRect> {
+        if (was == null) return listOf(now.box)
+        val a = was.box; val b = now.box
+        val box = IntRect(min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom))
+        val o = now.hole ?: return listOf(box)
+        val before = was.hole
+        val hole = if (before == null) { if (still?.made === was) o else return listOf(box) } else o.intersect(before)
+        if (hole.width <= 0 || hole.height <= 0) return listOf(box)
+        return listOf(IntRect(box.left, box.top, box.right, hole.top), IntRect(box.left, hole.bottom, box.right, box.bottom),
+            IntRect(box.left, hole.top, hole.left, hole.bottom), IntRect(hole.right, hole.top, box.right, hole.bottom)).filter { it.width > 0 && it.height > 0 }
+    }
+
+    /** The page is to show it: where the panel shader runs over the pages, only [parts] of them are worked out again. */
+    private fun tell(parts: List<IntRect>?) {
+        val c = place
+        if (parts != null && c != null && c.isAttached) {
+            val host = panelOf(view)
+            if (host != null && host.changed(parts.map { r ->
+                    val p = listOf(r.topLeft, IntOffset(r.right, r.top), IntOffset(r.left, r.bottom), r.bottomRight).map { c.localToRoot(Offset(it.x.toFloat(), it.y.toFloat())) }
+                    wholeBox(p.minOf { it.x }, p.minOf { it.y }, p.maxOf { it.x }, p.maxOf { it.y })
+                })) return
+        }
+        view.invalidate()
+    }
+
+    private fun record() {
+        val s = still; val m = moving
+        val size = m?.box ?: s?.made?.box ?: return
+        layer.record(CLOSE, LayoutDirection.Ltr, IntSize(max(1, size.right), max(1, size.bottom))) {
+            drawIntoCanvas { canvas ->
+                val c = canvas.nativeCanvas
+                // (not smoothed at their edges: the parts meet without a line between them, however the page moves)
+                val paint = android.graphics.Paint(0)
+                fun one(b: Made, tile: Tile, on: IntRect) {
+                    val k = b.k; val w = b.tiles.px(on.width); val h = b.tiles.px(on.height)
+                    val x = tile.at.x + (on.left - tile.on.left) / k; val y = tile.at.y + (on.top - tile.on.top) / k
+                    paint.isFilterBitmap = k != 1
+                    c.drawBitmap(b.bitmap, android.graphics.Rect(x, y, x + w, y + h), android.graphics.Rect(on.left, on.top, on.left + w * k, on.top + h * k), paint)
+                }
+                fun all() {
+                    if (s != null && (m == null || standing)) one(s.made, s.made.tiles.all[0], m?.hole ?: s.made.box)
+                    if (m != null) for (t in m.tiles.all) one(m, t, t.on)
+                }
+                if (blend != BlendMode.SrcOver) paint.blendMode = blend.toAndroid()
+                all()
+                // True Screen's marker (see noToner): the same once more, taking one step of alpha from what is under it
+                if (marked) { paint.blendMode = android.graphics.BlendMode.DST_OUT; paint.alpha = 1; all() }
+            }
+        }
+    }
 
     /**
-     * After [show], where the pictures carry True Screen's marker (see noToner): the same once more, taking one step of alpha
-     * from what is under it. A new picture brings its own along, so nothing here needs drawing again for it.
+     * What there is now. [mark]: the pictures carry True Screen's marker. [blend]: laid over what is there that way. A new
+     * picture shows by itself, nothing here needs drawing again for it.
      */
-    fun DrawScope.showMark() {
+    fun DrawScope.show(mark: Boolean = false, blend: BlendMode = BlendMode.SrcOver) {
         if (!has) return
-        if (!markLayer.isInitialized()) image?.let { mark(it.bitmap.asAndroidBitmap(), it.size, it.box) }
-        drawLayer(markLayer.value)
-    }
-
-    private fun mark(bmp: Bitmap, size: IntSize, box: IntRect) {
-        val l = markLayer.value
-        // (blended as a whole, it is drawn aside first, and only as far as the layer itself goes: the layer is the box, which
-        // may well begin above and left of what it is drawn in)
-        paint(l, bmp, IntRect(IntOffset.Zero, size), IntRect(IntOffset.Zero, box.size))
-        l.topLeft = box.topLeft
-        l.alpha = 1f / 255f; l.blendMode = BlendMode.DstOut
-    }
-
-    /** The same laid over what is there with [blend] (this draws again whenever there is a new one). */
-    fun DrawScope.over(blend: BlendMode) {
-        val m = image ?: return
-        drawImage(m.bitmap, IntOffset.Zero, m.size, m.box.topLeft, m.box.size, blendMode = blend,
-            filterQuality = if (m.size == m.box.size) FilterQuality.None else FilterQuality.Low)
+        if (marked != mark || this@GlPicture.blend != blend) { marked = mark; this@GlPicture.blend = blend; record() }
+        drawLayer(layer)
     }
 
     /** Nothing to show any more: its memory goes back (it can be drawn again). */
     fun clear() {
         next = null; last = null
         if (!has) return
-        has = false; image = null
-        shown.clear()
-        GlFx.run { target.drop() }
+        has = false; still = null; moving = null
+        shown.clear(); stillShown.clear()
+        GlFx.run { target.drop(); stillTarget.drop() }
     }
 
     internal fun release() { gone = true; next = null; if (!busy) free() }
-    private fun free() { if (held.isInitialized()) graphics.releaseGraphicsLayer(layer); if (markLayer.isInitialized()) graphics.releaseGraphicsLayer(markLayer.value); shown.clear(); GlFx.run { target.drop() } }
+    private fun free() {
+        if (held.isInitialized()) graphics.releaseGraphicsLayer(layer)
+        still = null; moving = null
+        shown.clear(); stillShown.clear(); GlFx.run { target.drop(); stillTarget.drop() }
+    }
+
+    companion object {
+        /** What changes from one picture to the next while an effect runs. */
+        val MOVING = setOf("time", "flow", "erode", "pre", "bloom", "lean", "push", "corona")
+    }
 }
+
+private fun BlendMode.toAndroid(): android.graphics.BlendMode = when (this) {
+    BlendMode.Multiply -> android.graphics.BlendMode.MULTIPLY
+    BlendMode.Modulate -> android.graphics.BlendMode.MODULATE
+    else -> error("no use for $this here")
+}
+
+/** Where [gl] is on the page, for what it draws there (null: nothing of the kind). */
+fun Modifier.glPlace(gl: GlPicture?): Modifier = if (gl == null) this else onPlaced { gl.place = it }
 
 /**
  * How an effect that moves by itself asks OpenGL for its next picture: each frame's clock calls [now], which the effect
@@ -504,7 +648,7 @@ class GlClock {
         if (!posted) { posted = true; main.postAtFrontOfQueue { posted = false; now?.invoke() } }
         return true
     }
-    private companion object { val main = Handler(Looper.getMainLooper()) }
+    private companion object { val main = promptMain() }
 }
 
 /** A [GlPicture] for as long as this is on the page (null: not drawn by OpenGL here). Ask [glEffects] round it. */
@@ -607,19 +751,24 @@ internal class GlStage private constructor(private val use: GlUse) {
         private const val REFRESH_MS = 48L
         private const val IDLE_MS = 2500L
         private const val SETTLE_MS = 250L
+        private const val MISSING_MS = 1200L
         const val LATE_MS = 250L
         /** The most taken over at once, px (about two screens of a large phone): what has no room is drawn the simple way. */
         const val MOST = 7_000_000
     }
 
     private class Part(val layer: GlLayer, val agsl: String, val inputs: GlInputs, val sigma: Float, val margin: Int, val box: IntRect, val out: IntRect, val at: IntOffset)
-    private class Batch(val parts: List<Part>, val w: Int, val h: Int, val outW: Int, val outH: Int, val fresh: Boolean, val asked: Long)
+    private class Batch(val parts: List<Part>, val w: Int, val h: Int, val outW: Int, val outH: Int, val fresh: Boolean, val asked: Long) {
+        /** Its layers have reached OpenGL. */
+        @Volatile var arrived = false
+    }
 
     private val layers = LinkedHashSet<GlLayer>()
     private var busy = false; private var dirty = false; private var posted = false
     private var boxes = HashMap<GlLayer, IntRect>()
     private var inW = 0; private var inH = 0
     private var taken = 0L
+    private var lost = 0
     private var surface: Surface? = null
     private var asking = false
     private val target = GlTarget(); private val shown = Shown()
@@ -697,6 +846,21 @@ internal class GlStage private constructor(private val use: GlUse) {
                 }
             }
         } finally { surface!!.unlockCanvasAndPost(c) }
+        GlFx.main.postDelayed(missing, MISSING_MS)
+    }
+
+    /** What the layers were drawn into has not arrived (the system lost that surface): the same again, on a new one. */
+    private val missing: Runnable = Runnable {
+        val b = batch
+        // (not while OpenGL's thread is only busy: asked once it is through)
+        GlFx.run { GlFx.main.post { if (busy && b != null && batch === b && b.fresh && !b.arrived) {
+            if (++lost > 3) GlFx.fail("the layers never arrive") else {
+                batch = null; busy = false; dirty = true
+                for (p in b.parts) { spare.add(p.inputs); p.layer.stale = true }
+                surface?.release(); surface = null
+                submit()
+            }
+        } } }
     }
 
     /** A surface for the layers, [w] x [h] px (the last one goes: a new size is a new surface). */
@@ -709,7 +873,7 @@ internal class GlStage private constructor(private val use: GlUse) {
             val id = IntArray(1); GLES30.glGenTextures(1, id, 0); oes = id[0]
             val st = SurfaceTexture(oes)
             st.setDefaultBufferSize(w, h)
-            st.setOnFrameAvailableListener({ from -> if (from === texture) GlFx.now { batch?.takeIf { it.fresh }?.let { render(it) } } }, GlFx.handler)
+            st.setOnFrameAvailableListener({ from -> if (from === texture) GlFx.now { batch?.takeIf { it.fresh && !it.arrived }?.let { it.arrived = true; render(it) } } }, GlFx.handler)
             texture = st
             GlFx.main.post { surface = Surface(st); asking = false; changed() }
         }
@@ -831,6 +995,7 @@ internal class GlStage private constructor(private val use: GlUse) {
     // ---- main thread again ----
     private fun done(b: Batch, img: Image?, bmp: Bitmap?) {
         busy = false
+        if (b.fresh) { GlFx.main.removeCallbacks(missing); lost = 0 }
         for (p in b.parts) spare.add(p.inputs)
         if (img != null && bmp != null) {
             val views = LinkedHashSet<View>()

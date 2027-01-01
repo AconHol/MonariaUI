@@ -14,6 +14,17 @@ class Release(val version: String, val date: String, val zh: List<String>, val e
 
 /** Every release, newest first. Add an entry (and bump versionCode / versionName in app/build.gradle.kts) each update. */
 val CHANGELOG = listOf(
+    Release("0.30.1", "2026-12-31", listOf(
+        "修复 Android 10 至 12 设备开启「完整视觉效果」后画面冻结的问题。",
+        "优化 Android 10 至 12 设备上视觉效果播放时的性能，减少卡顿，画面保持不变。",
+        "修复 Android 10 至 12 设备上封面在无边框效果显示前短暂变为灰色，以及视觉效果偶尔不再显示的问题。",
+        "「我的」页面的「下载」更名为「我的下载」；英文界面中较长的入口名称改为两行显示。",
+    ), listOf(
+        "Fixed the screen freezing on Android 10 to 12 with Full visual effects turned on.",
+        "Visual effects run more efficiently while they play on Android 10 to 12, with less stuttering and the same look.",
+        "Fixed covers briefly turning gray before the borderless effect appears, and visual effects at times no longer appearing, on Android 10 to 12.",
+        "The Downloads entry on the Library page has a new name in Chinese. Longer entry names in English now take two lines.",
+    )),
     Release("0.30.0", "2026-12-31", listOf(
         "新增听歌时长：在本机记录每次播放，可按周、月、年查看。电子纸以打孔纸卷、灰阶液晶以音序器、段码屏以电平表呈现，点按播放键可将其奏成旋律。",
         "听歌时长列出听得最多的歌曲与歌手，不同来源的同一首歌合并统计，并可存成歌单。电子纸可打印听歌小票，灰阶液晶与段码屏可生成听歌报告，均可保存或分享。",

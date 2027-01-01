@@ -20,6 +20,7 @@ import ink.music.ui.CrashLog
 import ink.music.ui.Entrance
 import ink.music.ui.InkMusicApp
 import ink.music.ui.theme.BundledFonts
+import ink.music.ui.theme.keepDrawing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -118,6 +119,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (fresh) openFrom(intent)
+        window.decorView.keepDrawing()
         fun show() {
             window.decorView.postDelayed({ CrashLog.opening = false }, 10_000)
             // safety net: some launches (from a notification, a widget, etc.) never show a splash
