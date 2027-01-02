@@ -19,10 +19,13 @@ import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
+import ink.music.core.contract.coverOf
 import ink.music.core.contract.LyricsRepository
 import ink.music.core.contract.PlaybackController
 import ink.music.core.contract.SettingsRepository
 import ink.music.core.model.AudioPulse
+import ink.music.core.model.LyricFormats
+import ink.music.core.model.LyricTuning
 import ink.music.core.model.Lyrics
 import ink.music.core.model.Outcome
 import ink.music.core.model.Track
@@ -107,20 +110,24 @@ object WallpaperLink {
             }
             // the cover and the lyrics, once a song, when the wallpaper comes into sight
             val track = playback.state.map { it.current }.distinctUntilChanged { a, b -> a?.id == b?.id && a?.album?.coverUrl == b?.album?.coverUrl }
+            // (with the picture the user chose for it, if any)
+            val face = combine(track, settings.covers.pictures) { t, own -> t?.let { song -> own.coverOf(song)?.let { song to it } } }.distinctUntilChanged()
             launch {
-                combine(remote, track, want.map { it and WANT_COVER != 0 }.distinctUntilChanged()) { r, t, w -> Triple(r, t, w) }.collectLatest { (r, t, picture) ->
-                    val url = t?.album?.coverUrl
-                    if (r == null || url == null) return@collectLatest
+                combine(remote, face, want.map { it and WANT_COVER != 0 }.distinctUntilChanged()) { r, f, w -> Triple(r, f, w) }.collectLatest { (r, f, picture) ->
+                    val (t, url) = f ?: return@collectLatest
+                    if (r == null) return@collectLatest
                     seen.first { it }
                     cover(app, songOf(t), url, picture)?.let { send(r, it) }
                 }
             }
             launch {
-                combine(remote, track, want.map { it and WANT_LYRICS != 0 }.distinctUntilChanged()) { r, t, w -> r to t.takeIf { w } }.collectLatest { (r, t) ->
-                    if (r == null || t == null) return@collectLatest
+                val song = combine(track, lyrics.tunings) { t, all -> t?.let { it to (all[it.id] ?: LyricTuning()) } }.distinctUntilChanged()
+                combine(remote, song, want.map { it and WANT_LYRICS != 0 }.distinctUntilChanged()) { r, t, w -> r to t.takeIf { w } }.collectLatest { (r, tuned) ->
+                    val (t, tuning) = tuned ?: return@collectLatest
+                    if (r == null) return@collectLatest
                     seen.first { it }
                     val found = lyrics.cachedLyrics(t.id)?.value ?: (lyrics.lyrics(t) as? Outcome.Success)?.value
-                    send(r, words(songOf(t), found?.let { pack(it) } ?: Packed(IntArray(0), emptyArray(), emptyArray())))
+                    send(r, words(songOf(t), found?.let { pack(LyricFormats.moved(it, tuning.offsetMs)) } ?: Packed(IntArray(0), emptyArray(), emptyArray())))
                 }
             }
             launch {

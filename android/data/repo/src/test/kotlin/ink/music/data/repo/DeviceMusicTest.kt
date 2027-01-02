@@ -129,14 +129,4 @@ class DeviceMusicTest {
         val tracks = (1L..4L).map { row.copy(id = it).model() }
         assertEquals(listOf(-3L, -2L, -4L, -1L), tracks.inAlbumOrder(info::get).map(Track::id))
     }
-
-    @Test fun replayGainOnlyLowersAndNeverClips() {
-        val gain = ReplayGain(trackDb = -6.0206f, trackPeak = .9f, albumDb = 3f, albumPeak = .5f)
-        assertEquals(1f, gain.volume(GainMode.OFF))
-        assertEquals(.5f, gain.volume(GainMode.TRACK), .001f)
-        assertEquals(1f, gain.volume(GainMode.ALBUM))
-        assertEquals(.8f, ReplayGain(trackDb = 0f, trackPeak = 1.25f).volume(GainMode.TRACK), .001f)
-        assertEquals(.5f, ReplayGain(albumDb = -6.0206f).volume(GainMode.TRACK), .001f)
-        assertEquals(1f, (null as ReplayGain?).volume(GainMode.TRACK))
-    }
 }

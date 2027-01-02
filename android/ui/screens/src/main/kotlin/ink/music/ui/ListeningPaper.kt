@@ -58,7 +58,7 @@ fun ListeningPage(nav: Nav) {
     val songs = loaded?.songs.orEmpty()
     val ones = loaded?.ones.orEmpty()
     val names = remember(ones) { ones.associate { it.song.track.id to it.song.track.name } }
-    val covers = remember(ones) { ones.associate { it.song.track.id to it.song.track.album.coverUrl } }
+    val covers = remember(ones, OwnCovers.all) { ones.associate { it.song.track.id to it.song.track.cover } }
     val holes = loaded?.holes
     // a pixel of C's and D's own size
     val u = LocalSimGrid.current?.cell?.toFloat()?.let { g -> maxOf(1f, (with(dens) { 1.5.dp.toPx() } / g).roundToInt().toFloat()) * g } ?: maxOf(2f, with(dens) { 1.5.dp.toPx() }.roundToInt().toFloat())
@@ -131,7 +131,7 @@ private fun Rows(songs: List<ListenedSong>) {
             Row(Modifier.fillMaxWidth().height(56.dp).rule(p.ln, dotted = true)
                 .tapHold({ b.playback.play(songs.map { it.track }, i, QueueContext(QueueContext.Type.CUSTOM, null, tx("听歌时长"))) }) { nav.menuTrack = h.track },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Cover(h.track.album.coverUrl, 40.dp)
+                Cover(h.track.cover, 40.dp)
                 Column(Modifier.weight(1f)) { Txt(h.track.name, 14.sp, weight = FontWeight.Medium); Txt(h.track.artistText, 11.sp, color = p.mu) }
                 Column(horizontalAlignment = Alignment.End) {
                     Txt(listenedText((h.ms / 60_000.0).roundToInt().coerceAtLeast(1)), 12.sp)
@@ -179,17 +179,13 @@ private fun MostHeard(week: Period, all: List<OneSong>) {
  */
 internal suspend fun PlaylistRepository.saveAsList(title: String, songs: List<OneSong>, home: Platform?): Outcome<Pair<Long, Int>> {
     val any = home == null || home == Platform.LOCAL
-    val ids = songs.mapNotNull { s -> (if (any) s.song.track else s.all.firstOrNull { it.platform == home })?.id }
-    if (ids.isEmpty()) return Outcome.Failure(AppError.Server(0, tx("这些歌都不在当前账号的平台上")))
+    val kept = songs.mapNotNull { s -> if (any) s.song.track else s.all.firstOrNull { it.platform == home } }
+    if (kept.isEmpty()) return Outcome.Failure(AppError.Server(0, tx("这些歌都不在当前账号的平台上")))
     val list = when (val r = create(title, true)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value.id }
-    var kept = ids.size
-    val all = addTracks(list, ids)
-    if (all is Outcome.Failure) {
-        // one that is gone (a file, a plugin) keeps none of the others out
-        kept = if (any && ids.size > 1) ids.count { addTracks(list, listOf(it)) is Outcome.Success } else 0
-        if (kept == 0) { delete(list); return all }
+    return when (val added = addTracks(list, kept)) {
+        is Outcome.Failure -> { delete(list); added }
+        is Outcome.Success -> Outcome.Success(list to songs.size - kept.size)
     }
-    return Outcome.Success(list to songs.size - kept)
 }
 
 /** Takes [t] out of the record in every version it was heard in: the page shows them as one. */

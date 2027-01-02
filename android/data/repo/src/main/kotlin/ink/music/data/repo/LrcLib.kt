@@ -38,16 +38,19 @@ internal class LrcLib internal constructor(
     private var retryAfter = 0L
     private data class Reply(val status: Int, val retrySeconds: Long?, val text: String?)
 
-    private suspend fun request(track: Track, exact: Boolean): Reply? = lock.withLock {
+    private suspend fun request(track: Track, exact: Boolean): Reply? = request(if (exact) "get" else "search") {
+        addQueryParameter("track_name", track.name.trim())
+        addQueryParameter("artist_name", track.artistText.trim())
+        if (exact) {
+            if (track.album.name.isNotBlank()) addQueryParameter("album_name", track.album.name.trim())
+            addQueryParameter("duration", (track.durationMs / 1000.0).roundToLong().toString())
+        }
+    }
+
+    private suspend fun request(method: String, parameters: HttpUrl.Builder.() -> Unit): Reply? = lock.withLock {
         if (now() < retryAfter) return null
         delay((lastRequest + 300 - now()).coerceIn(0,300))
-        val url = base.newBuilder().addPathSegment("api").addPathSegment(if (exact) "get" else "search")
-            .addQueryParameter("track_name", track.name.trim())
-            .addQueryParameter("artist_name", track.artistText.trim())
-        if (exact) {
-            if (track.album.name.isNotBlank()) url.addQueryParameter("album_name", track.album.name.trim())
-            url.addQueryParameter("duration", (track.durationMs / 1000.0).roundToLong().toString())
-        }
+        val url = base.newBuilder().addPathSegment("api").addPathSegment(method).apply(parameters)
         val call = client.newCall(Request.Builder().url(url.build()).header("User-Agent","Monaria/$version").build())
         val response = suspendCancellableCoroutine<Reply?> { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
@@ -74,19 +77,37 @@ internal class LrcLib internal constructor(
 
     /** [rank]: 2 word by word (or no words to sing at all), 1 line by line, 0 without times. */
     private data class Match(val lyrics: Lyrics, val rank: Int, val delta: Long)
+    private fun JsonObject.field(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
     private fun match(track: Track, row: JsonObject): Match? {
-        fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        fun field(key: String) = row.field(key)
         val seconds = field("duration").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return null
         val ms = (seconds * 1000).roundToLong()
         if (!track.matchesLyrics(field("trackName").ifBlank { field("name") },listOf(field("artistName")),ms)) return null
         val delta = abs(ms - track.durationMs)
-        if (field("instrumental") == "true") return Match(Lyrics(emptyList(),null,emptyList(),true),2,delta)
-        if (field("hasWordSync") == "true") parseLrc(field("lyricsfile")).takeIf { it.lines.any { line -> line.words != null } }
-            ?.let { return Match(it,2,delta) }
-        val synced = parseLrc(field("syncedLyrics"))
-        if (synced.found()) return Match(synced,1,delta)
-        val text = field("plainLyrics").ifBlank { return null }
-        return Match(plainOrLrc(text,track.durationMs),0,delta)
+        return read(row,track.durationMs)?.let { (lyrics, rank) -> Match(lyrics,rank,delta) }
+    }
+
+    private fun read(row: JsonObject, durationMs: Long): Pair<Lyrics,Int>? {
+        if (row.field("instrumental") == "true") return Lyrics(emptyList(),null,emptyList(),true) to 2
+        if (row.field("hasWordSync") == "true") parseLrc(row.field("lyricsfile")).takeIf { it.lines.any { line -> line.words != null } }
+            ?.let { return it to 2 }
+        val synced = parseLrc(row.field("syncedLyrics"))
+        if (synced.found()) return synced to 1
+        val text = row.field("plainLyrics").ifBlank { return null }
+        return plainOrLrc(text,durationMs) to 0
+    }
+
+    /** Everything found for [words], with its lyrics. */
+    suspend fun find(words: String): List<LyricOption> {
+        val reply = request("search") { addQueryParameter("q",words) }
+        if (reply?.status != 200) throw IOException()
+        return Json.parseToJsonElement(reply.text ?: throw IOException()).jsonArray.filterIsInstance<JsonObject>().mapNotNull { row ->
+            val id = row.field("id").toLongOrNull() ?: return@mapNotNull null
+            val ms = ((row.field("duration").toDoubleOrNull()?.takeIf(Double::isFinite) ?: 0.0) * 1000).roundToLong().coerceAtLeast(0)
+            val (lyrics) = read(row,ms) ?: return@mapNotNull null
+            LyricOption("LRCLIB",Track(id,row.field("trackName").ifBlank { row.field("name") },listOf(ArtistRef(0,row.field("artistName"))),
+                AlbumRef(0,row.field("albumName"),null),ms,Fee.FREE,Quality.STANDARD,true,null),lyrics)
+        }
     }
 
     suspend fun lookup(track: Track): Lyrics? {

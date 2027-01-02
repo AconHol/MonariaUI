@@ -36,7 +36,7 @@ class ListeningPaperShots {
             InkMusicApp(b, entrance = false, nav = remember { Nav(listOf(Route.Library, Route.Listening)).also { it.reach = reach; if (open) it.slip = Period.of(reach, LocalDate.now(), LocalDate.now()) } })
         }
         if (!slip) return
-        val now = Period.of(reach, LocalDate.now(), LocalDate.now())
+        val now = Period.of(reach, LocalDate.now().minusDays(1), LocalDate.now())   // (nothing is heard yet early on the first day of a month)
         val app = RuntimeEnvironment.getApplication(); val ink = InkStyle.of(AppSettings(theme = theme)); val of = runBlocking { Slip.of(now, b.record.moments(now.first, now.last).first(), b.record.songs(now.first, now.last).first()) }
         val picture = if (theme == ThemeId.A) slipPicture(app, ink, of) else reportPicture(app, ink, of, sampleCoverBitmap(of.songs[0].track.album.coverUrl.orEmpty(), 256))
         java.io.File(System.getProperty("shots.dir"), (if (theme == ThemeId.A) "slip" else "report") + "_${theme}_$reach.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }

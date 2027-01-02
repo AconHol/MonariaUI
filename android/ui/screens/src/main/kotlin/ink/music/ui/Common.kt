@@ -462,7 +462,11 @@ fun checkerBrush(c: Color, density: Float = .5f): androidx.compose.ui.graphics.S
     androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(bmp, androidx.compose.ui.graphics.TileMode.Repeated, androidx.compose.ui.graphics.TileMode.Repeated))
 }
 
-/** Put the keyboard away and drop the text focus (after a search, a send, a "done"). */
+/**
+ * Put the keyboard away and drop the text focus (after a search, a send, a "done"). Where the system hands a focus given
+ * up to the first thing that takes one (before Android 9, and with keys or a remote instead of touches) that is the text
+ * field again, and the keyboard came back with it over the results: there the field keeps its focus, without the keyboard.
+ */
 @Composable
 fun rememberHideKeyboard(): () -> Unit {
     val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -472,7 +476,7 @@ fun rememberHideKeyboard(): () -> Unit {
         kb?.hide()
         // the platform call as well: Compose's hide() is ignored by some keyboards once focus is moving
         runCatching { view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0) }
-        focus.clearFocus(force = true)
+        if (android.os.Build.VERSION.SDK_INT >= 28 && view.isInTouchMode) focus.clearFocus(force = true)
     } }
 }
 
@@ -685,6 +689,8 @@ object Ic {
     const val minus = "M5.5 12h13"
     const val plus = "M12 5.5v13M5.5 12h13"
     const val list = "M5 6.5h2M5 12h2M5 17.5h2M9.5 6.5h9.5M9.5 12h9.5M9.5 17.5h9.5"
+    /** Several rows, each with its box. */
+    const val pick = "M4.5 4.5h5v5h-5zM4.5 14.5h5v5h-5zM13 7h6.5M13 17h6.5"
     const val sort = "M4 6.5h9.5M4 12h6.5M4 17.5h4M17 5.5v13M13.5 15l3.5 3.5 3.5-3.5"
     /** The orders of a list: by title, by album, by year. */
     const val letter = "M6 19 12 5l6 14M8.4 14h7.2"
@@ -693,8 +699,11 @@ object Ic {
     const val close = "M6.5 6.5l11 11M17.5 6.5l-11 11"
     const val trash = "M5 7h14M9.5 7V4.5h5V7M7 7l.9 12.5h8.2L17 7"
     const val share = "M12 4.5v10M8 8.5l4-4 4 4M5.5 13v6.5h13V13"
+    const val picture = "M4.5 5.5h15v13h-15zM4.5 15.5l4.5-4.5 4.5 4.5 2.5-2.5 3.5 3.5M15 8a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 1 0 0-2.4z"
+    const val undo = "M8.5 5l-4 4 4 4M4.5 9h10a5 5 0 0 1 0 10H9"
     const val locate = "M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z"
     const val output = "M4.5 6.5h15v9h-15zM9 19.5h6M12 15.5v4"
+    const val lyrics = "M4.5 6.5h15M4.5 11.5h8M4.5 16.5h6M13.5 19l.6-2.8 4.8-4.8 2.2 2.2-4.8 4.8z"
     const val check = "M5.5 12.5 10 17l8.5-9.5"
     const val mic = "M12 3.5a3 3 0 0 0-3 3V11a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v3M8.5 20.5h7"
     const val users = "M9 4.5a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 1 0 0-6.4zM3.5 19.5c.8-3 2.9-4.6 5.5-4.6s4.7 1.6 5.5 4.6M15.5 5a3 3 0 0 1 0 5.8M17 14.8c1.8.5 3 2 3.5 4.7"
@@ -775,6 +784,9 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
     // it stays up as the placeholder, so the cover never goes blank and never plays its entrance again
     var shown by remember { mutableStateOf<coil3.memory.MemoryCache.Key?>(null) }
     var loaded by remember(url) { mutableStateOf(url != null && url.startsWith("sample://") || art != null) }
+    // no picture to wait for: there is none, or its address brought none
+    var failed by remember(url, px) { mutableStateOf(false) }
+    val none = url.isNullOrBlank() || failed
     // pictures reveal themselves the screen's way only the first time they ever appear (design-spec 8.17)
     val reveal = remember { androidx.compose.animation.core.Animatable(1f) }
     val revealScope = rememberCoroutineScope()
@@ -797,23 +809,18 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
     // leaving as the new one arrives; it used to switch in one frame
     val last = remember { arrayOf<Any?>(if (art != null) url else null, art) }
     var swapFrom by remember { mutableStateOf<Any?>(null) }
-    fun arrived(key: coil3.memory.MemoryCache.Key?, fromMemory: Boolean, picture: Any?) {
-        val hadPlaceholder = !loaded && shown == null && last[1] == null
-        val before = last[1]; val beforeUrl = last[0] as String?
-        val swap = !hadPlaceholder && url != null && before != null && beforeUrl != null && revealKey(beforeUrl) != revealKey(url)
-        last[0] = url; last[1] = picture
-        // a picture that had to be fetched (the placeholder was up) always makes its entrance, wherever it shows: the
-        // next song's cover arriving after the change, a late avatar. Only one already in memory comes in as it is,
-        // unless it has never been seen before in this run
-        val first = hadPlaceholder && url != null && (!fromMemory || Revealed.add(revealKey(url)))
-        if (url != null) Revealed.add(revealKey(url))
-        loaded = true; if (key != null) shown = key
-        if (!(first || swap) || !ink.imageReveal || ink.instant) return
+    var uncovers by remember { mutableStateOf(false) }   // (it leaves the placeholder behind, not another picture)
+    // the still placeholder has been up here: a picture that comes now always makes its entrance
+    val stood = remember { booleanArrayOf(false) }
+    val turn = remember { intArrayOf(0) }
+    /** The entrance of what shows from now on: over the placeholder ([overPlaceholder]), or in the place of the picture [before]. */
+    fun enter(overPlaceholder: Boolean, before: Any?, toPlaceholder: Boolean = false) {
         // undispatched: the picture is already at its starting state in the frame it arrives (no flash of the whole picture)
         // one entrance at a time: a newer picture (the address changed) takes over from one still waiting or playing
         revealJob?.cancel()
+        val mine = ++turn[0]
         revealJob = revealScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            reveal.snapTo(0f); leaving = hadPlaceholder; swapFrom = if (swap) before else null
+            reveal.snapTo(0f); leaving = overPlaceholder; swapFrom = before; uncovers = toPlaceholder
             try {
             // One entrance, whenever the picture comes: it never plays its own over the change of what it sits in.
             // What it sits in has drawn once (so how its change stands is known; nothing of it shows yet if it is
@@ -827,7 +834,7 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
             // under the page's refresh a first entrance is simply there (the refresh brings it in). A swap is not: the
             // old picture is up, often already uncovered by the scan while the rest of the page still changes (fresh
             // data landing mid-scan), and snapping there was a hard cut; it changes now, with the texts beside it
-            if ((hidden() && !swap) || part.carried) { reveal.snapTo(1f); return@launch }
+            if ((hidden() && before == null) || part.carried) { reveal.snapTo(1f); return@launch }
             if (part.changing) kotlinx.coroutines.withTimeoutOrNull(1500) { while (part.changing) androidx.compose.runtime.withFrameNanos { } }
             if (delayMs > 0 && !moving()) kotlinx.coroutines.delay(delayMs)
             quick = moving()
@@ -839,7 +846,42 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
                 ink.isA -> reveal.animateTo(1f, androidx.compose.animation.core.tween(440, easing = PictureEase))
                 ink.isC -> reveal.animateTo(1f, androidx.compose.animation.core.tween(460, easing = PictureEase))
                 else -> for (k in 1..8) { kotlinx.coroutines.delay(28); reveal.snapTo(k / 8f) }            // scans in, 8 rows
-            } } finally { leaving = false; swapFrom = null }
+            // (one that was taken over leaves the newer one's state alone)
+            } } finally { if (mine == turn[0]) { leaving = false; swapFrom = null } }
+        }
+    }
+    fun arrived(key: coil3.memory.MemoryCache.Key?, fromMemory: Boolean, picture: Any?) {
+        val stood0 = stood[0]; stood[0] = false
+        val hadPlaceholder = last[1] == null && (stood0 || !loaded && shown == null)
+        val before = last[1]; val beforeUrl = last[0] as String?
+        val swap = !hadPlaceholder && url != null && before != null && beforeUrl != null && revealKey(beforeUrl) != revealKey(url)
+        last[0] = url; last[1] = picture
+        // a picture that had to be fetched (the placeholder was up) always makes its entrance, wherever it shows: the
+        // next song's cover arriving after the change, a late avatar. Only one already in memory comes in as it is,
+        // unless it has never been seen before in this run
+        val first = hadPlaceholder && url != null && (stood0 || !fromMemory || Revealed.add(revealKey(url)))
+        if (url != null) Revealed.add(revealKey(url))
+        loaded = true; if (key != null) shown = key
+        if (!(first || swap) || !ink.imageReveal || ink.instant) return
+        enter(hadPlaceholder, if (swap) before else null)
+    }
+    /** The picture shown until now is no more and none comes instead: the placeholder takes its place the screen's way. */
+    fun gone() {
+        val before = last[1] ?: return
+        last[0] = null; last[1] = null; shown = null
+        if (ink.imageReveal && !ink.instant) enter(false, before, toPlaceholder = true)
+    }
+    // the placeholder moves while a picture is on its way and lies still when there is none to come (1). A picture from
+    // the device is there at once: it only begins to move when one takes longer
+    val rest = remember { androidx.compose.animation.core.Animatable(if (none) 1f else 0f) }
+    LaunchedEffect(none, loaded) {
+        val still = if (none) 1f else 0f
+        if (none) stood[0] = true
+        when {
+            none && last[1] != null -> { gone(); rest.snapTo(1f) }
+            loaded || rest.value == still -> Unit
+            ink.instant -> rest.snapTo(still)
+            else -> rest.animateTo(still, androidx.compose.animation.core.tween(240, delayMillis = if (none) 0 else 200))
         }
     }
     val surface = ink.coverTint && !plain
@@ -847,9 +889,14 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
     // one stays whole and the new one hidden (the new one flashed whole for a frame, then the change began)
     // (exactly when that effect will start a swap, which recomposes this; otherwise the old one would stay up for good)
     // (a held picture the same)
-    val samplePending = url != null && (art != null || url.startsWith("sample://") && android.os.Build.FINGERPRINT != "robolectric") && swapFrom == null &&
-        ink.imageReveal && !ink.instant && last[1] != null && (last[0] as String?)?.let { revealKey(it) != revealKey(url) } == true
-    val rv: () -> Float = if (samplePending) ({ 0f }) else ({ reveal.value })
+    val comes = url != null && (art != null || url.startsWith("sample://") && android.os.Build.FINGERPRINT != "robolectric") && swapFrom == null &&
+        ink.imageReveal && !ink.instant
+    val samplePending = comes && last[1] != null && (last[0] as String?)?.let { revealKey(it) != revealKey(url!!) } == true
+    // (the same after the still placeholder, which stays whole until then)
+    val fromStill = comes && last[1] == null && stood[0]
+    // (the same when none comes instead: see gone())
+    val pending = samplePending || fromStill || none && swapFrom == null && last[1] != null
+    val rv: () -> Float = if (pending) ({ 0f }) else ({ reveal.value })
     // A: keep the toner texture off pictures unless 图片墨色 is on (while it changes, only where it has ink: the paper
     // between the grains stays the panel's, see pictureMarker)
     // (not twice: inside a Refresh that marks its whole box already, a second mark would break the marker -> gray)
@@ -860,26 +907,27 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
         if (url != null && url.startsWith("sample://") && android.os.Build.FINGERPRINT != "robolectric") LaunchedEffect(url) { arrived(null, false, url) }
         else if (art != null) LaunchedEffect(url, art) { arrived(null, true, art) }
         val kept = last[1]
-        if (!loaded && shown == null && kept is coil3.Image) {
+        if (!loaded && !none && shown == null && kept is coil3.Image) {
             // (a held picture, until the next one is in)
             val ctx = coil3.compose.LocalPlatformContext.current
             androidx.compose.foundation.Image(remember(kept) { kept.asPainter(ctx) }, null, Modifier.matchParentSize().then(cut).let { if (surface) it.coverSurface(ink) else it },
                 contentScale = ContentScale.Crop, colorFilter = if (surface) ColorFilter.colorMatrix(surfaceMatrix(ink)) else null)
-        } else if (!loaded && shown == null) CoverPlaceholder(Modifier.matchParentSize().then(cut))
-        else if (leaving) CoverPlaceholder(Modifier.matchParentSize().then(when {
+        } else if (!loaded && (none || shown == null)) CoverPlaceholder(Modifier.matchParentSize().then(cut), waiting = !none) { rest.value }
+        else if (leaving || fromStill) CoverPlaceholder(Modifier.matchParentSize().then(when {
             ink.isA && ink.inkMorph && !quick -> Modifier.inkScatter { rv() }
-            ink.isD && !quick -> Modifier                         // the picture scans in over it
             // A: grain by grain, never by alpha (a marked picture fading turned gray, see noToner)
             ink.isA -> Modifier.grainFade(true) { rv() }
-            else -> Modifier.graphicsLayer { alpha = 1f - rv() }
-        }).then(cut))
+            else -> Modifier                                      // C, D: the picture comes in over it
+        }).then(cut), waiting = false) { rest.value }
         val filter = if (surface) ColorFilter.colorMatrix(surfaceMatrix(ink)) else null
         // the picture it showed before, leaving while the new one arrives (A: the morph's complementary grains, or
-        // grain by grain; C and D: the new one comes in over it)
-        (swapFrom ?: last[1].takeIf { samplePending })?.let { old ->
+        // grain by grain; C and D: the new one comes in over it, or it uncovers the placeholder)
+        (swapFrom ?: last[1].takeIf { pending })?.let { old ->
             val om = Modifier.matchParentSize().then(when {
                 ink.isA && ink.inkMorph && !quick -> Modifier.inkScatter { rv() }
                 ink.isA -> Modifier.grainFade(true) { rv() }
+                uncovers && ink.isD && !quick -> Modifier.drawWithContent { clipRect(top = this.size.height * rv()) { this@drawWithContent.drawContent() } }
+                uncovers -> Modifier.graphicsLayer { alpha = 1f - rv() }
                 else -> Modifier
             }).then(cut).let { if (surface) it.coverSurface(ink) else it }
             when (old) {
@@ -891,7 +939,7 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
                 }
             }
         }
-        if (url != null) {
+        if (url != null && !none) {
             val m = Modifier.matchParentSize()
                 .then(when {
                     quick && ink.isA -> Modifier.grainFade(false) { 1f - rv() }
@@ -902,7 +950,8 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
                     else -> Modifier.graphicsLayer { alpha = rv() }
                 })
                 .then(cut)
-                .let { if (surface) it.coverSurface(ink) else it }
+                // (only on a picture: laid on nothing it is a blank sheet, which hid the placeholder while one was loading)
+                .let { if (surface) it.coverSurface(ink) { loaded || shown != null } else it }
             if (url.startsWith("sample://cover/")) SampleCover(url.substringAfterLast('/').toIntOrNull() ?: 0, m, filter)
             else if (art != null) {
                 val ctx = coil3.compose.LocalPlatformContext.current
@@ -913,7 +962,7 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, saveable: Boole
                 val req = remember(url, px) { coil3.request.ImageRequest.Builder(ctx).data(secureUrl(url).sized(px)).placeholderMemoryCacheKey(shown).build() }
                 AsyncImage(model = req, contentDescription = null, modifier = m, contentScale = ContentScale.Crop,
                     colorFilter = filter, onSuccess = { if (playing) PlayerArt.keep(url, px, it.result.image); arrived(it.result.memoryCacheKey, it.result.dataSource == coil3.decode.DataSource.MEMORY_CACHE, it.result.image) },
-                    onError = { loaded = false })
+                    onError = { loaded = false; failed = true })
             }
         }
     }
@@ -931,11 +980,12 @@ internal fun surfaceMatrix(ink: InkStyle): ColorMatrix {
     return sat.apply { timesAssign(con) }
 }
 
-/** Light and texture on top of the image. */
-private fun Modifier.coverSurface(ink: InkStyle): Modifier = this
+/** Light and texture on top of the image, once it is [there]. */
+private fun Modifier.coverSurface(ink: InkStyle, there: () -> Boolean = { true }): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
+        if (!there()) return@drawWithContent
         val p = ink.palette
         if (!(ink.backlight && !ink.isA)) drawRect(p.bg, blendMode = multiplyBlend)
         when {
@@ -978,16 +1028,19 @@ internal fun paperGrainBitmap(): android.graphics.Bitmap = paperGrain().asAndroi
 /** The same fibres as a plain shader (for a runtime shader's input). */
 internal fun paperGrainShader(): android.graphics.Shader = ImageShader(paperGrain(), TileMode.Repeated, TileMode.Repeated)
 
-/** Shown until the image arrives: hatched paper (A), an LCD with walking pixels (C), dot matrix with the disc indicator (D). */
+/**
+ * Shown until the image arrives: hatched paper (A), an LCD with walking pixels (C), dot matrix with the disc indicator
+ * (D). Where no image comes it lies still ([rest] 1): a disc on each of them.
+ */
 @Composable
-fun CoverPlaceholder(modifier: Modifier) {
+fun CoverPlaceholder(modifier: Modifier, waiting: Boolean = true, rest: () -> Float = { if (waiting) 0f else 1f }) {
     val ink = LocalInk.current
     // inside a cover that carries the picture marker (A, True Screen) it skips the panel pass with the picture: drawn
     // in the grays the panel would give it, not in the paper's own lighter colours (a white square round the landing
     // picture)
     val shade = if (ink.isA && !ink.inkOnImages && LocalMarkPictures.current) LocalPanelShade.current else null
     val p = if (shade == null) ink.palette else ink.palette.let { q -> q.copy(bg = shade(q.bg), fa = shade(q.fa), ln = shade(q.ln), mu = shade(q.mu), mu2 = shade(q.mu2)) }
-    val tick by produceState(0, ink.eink, ink.isA) { if (!ink.eink && !ink.isA) while (true) { kotlinx.coroutines.delay(if (ink.isD) 110L else 260L); value++ } }
+    val tick by produceState(0, ink.eink, ink.isA, waiting) { if (waiting && !ink.eink && !ink.isA) while (true) { kotlinx.coroutines.delay(if (ink.isD) 110L else 260L); value++ } }
     val field: androidx.compose.ui.graphics.Brush? = if (ink.isD) dotFieldBrush(androidx.compose.ui.platform.LocalDensity.current.density, p.fg.copy(alpha = .1f)) else null
     Canvas(modifier.clipToBounds().graphicsLayer()) {
         val w = size.width; val h = size.height
@@ -1000,22 +1053,31 @@ fun CoverPlaceholder(modifier: Modifier) {
                 drawCircle(p.mu, w * .025f, Offset(w / 2, h / 2))
             }
             ink.isC -> {
-                drawRect(p.fg.copy(alpha = .1f))
+                val still = rest()
+                drawRect(p.bg); drawRect(p.fg.copy(alpha = .1f))   // (its own ground: some covers stand on a dark bar)
                 val c = (w / 14).coerceAtLeast(3f)
-                for (i in 0 until 3) drawRect(p.fg.copy(alpha = if ((tick % 3) == i) .9f else .25f), Offset(w / 2 - c * 2.5f + i * c * 2, h / 2 - c / 2), androidx.compose.ui.geometry.Size(c, c))
+                if (still > 0f) {
+                    val u = kotlin.math.round(c); val x = kotlin.math.round(w / 2 - u * 2.5f); val y = kotlin.math.round(h / 2 - u * 2.5f)
+                    for (i in DISC.indices) if (DISC[i] == '#') drawRect(p.fg.copy(alpha = .5f * still), Offset(x + i % 5 * u, y + i / 5 * u), androidx.compose.ui.geometry.Size(u, u))
+                }
+                if (still < 1f) for (i in 0 until 3) drawRect(p.fg.copy(alpha = (if ((tick % 3) == i) .9f else .25f) * (1f - still)), Offset(w / 2 - c * 2.5f + i * c * 2, h / 2 - c / 2), androidx.compose.ui.geometry.Size(c, c))
             }
             else -> {
-                drawRect(brush = field!!)
+                val still = rest()
+                drawRect(p.bg); drawRect(brush = field!!)
                 val r = w * .18f; val cx = w / 2; val cy = h / 2
                 for (k in 0 until 8) {
                     val a = Math.toRadians(k * 45.0); val on = k == tick % 8 || k == (tick + 7) % 8
                     val dx = kotlin.math.sin(a).toFloat(); val dy = -kotlin.math.cos(a).toFloat()
-                    drawLine(p.fg.copy(alpha = if (on) .9f else .12f), Offset(cx + dx * r * .55f, cy + dy * r * .55f), Offset(cx + dx * r, cy + dy * r), w * .05f)
+                    drawLine(p.fg.copy(alpha = (if (on) .9f else .12f) * (1f - still) + .5f * still), Offset(cx + dx * r * .55f, cy + dy * r * .55f), Offset(cx + dx * r, cy + dy * r), w * .05f)
                 }
             }
         }
     }
 }
+
+/** C's disc, pixel by pixel. */
+private const val DISC = ".###." + "#...#" + "#.#.#" + "#...#" + ".###."
 
 /** Stand-in art for sample data: simple colour fields in the spirit of the style-sample covers. */
 @Composable

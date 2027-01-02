@@ -77,6 +77,8 @@ internal data class AudioRow(
 
     fun matches(tree: String): Boolean = path == tree || path.startsWith("$tree/")
     /** The place of a lyric file of this song among the kinds there are (the ones with word times first), or null for another file. */
+    /** How a lyric file of this song is called without its kind. */
+    val lyricName get() = base.lowercase()
     fun lyricMatch(name: String): Int? = lyricKinds.indexOf(name.substringAfterLast('.', "").lowercase())
         .takeIf { it >= 0 && name.substringBeforeLast('.').equals(base, true) }
     /** The place of an image beside this song among those that may be its cover, or null for another file. */
@@ -94,6 +96,8 @@ internal data class AudioRow(
         private val images = setOf("jpg", "jpeg", "png", "webp")
         private val coverNames = listOf("cover", "folder", "front", "albumart", "album", "封面")
         private val playable = setOf("FLAC", "WAV", "Vorbis", "Opus", "AAC", "ALAC", "MP3", "AC-3", "E-AC-3", "AMR", "PCM", "APE", "AIFF")
+        /** The place of a lyric file among the kinds, or null for another file. */
+        fun lyricKind(name: String) = lyricKinds.indexOf(name.substringAfterLast('.', "").lowercase()).takeIf { it >= 0 }
         private val lyricKinds = listOf("ttml", "lys", "yrc", "qrc", "krc", "lyricsfile", "yaml", "ass", "spl", "elrc", "lrc", "lrcx", "txt")
     }
 }

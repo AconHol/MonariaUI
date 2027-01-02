@@ -63,4 +63,7 @@ object RepositoryModule {
 
     @Provides @Singleton fun listened(@ApplicationContext context: Context): ListenedDatabase =
         Room.databaseBuilder(context, ListenedDatabase::class.java, "ink_listening.db").build()
+
+    @Provides @Singleton internal fun deviceLyrics(@ApplicationContext context: Context): DeviceLyricsDao =
+        Room.databaseBuilder(context, DeviceLyricsDatabase::class.java, "ink_lyrics.db").fallbackToDestructiveMigration(true).build().dao()
 }

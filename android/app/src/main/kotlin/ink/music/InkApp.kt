@@ -37,6 +37,8 @@ class InkApp : Application(), SingletonImageLoader.Factory {
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             val pinyin by lazy { android.icu.text.Transliterator.getInstance("Han-Latin; Latin-ASCII") }
             ink.music.core.contract.Alphabet.latin = { text -> pinyin.transliterate(text) }
+            val simple by lazy { runCatching { android.icu.text.Transliterator.getInstance("Traditional-Simplified") }.getOrNull() }
+            ink.music.core.model.LyricWords.simplify = { text -> simple?.transliterate(text) ?: text }
         }
         // home-screen widgets follow playback while the process lives (only does anything when one is placed)
         Widgets.start(this)

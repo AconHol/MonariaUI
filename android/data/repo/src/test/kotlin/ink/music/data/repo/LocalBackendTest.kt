@@ -11,6 +11,7 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -56,6 +57,7 @@ class LocalBackendTest {
             override suspend fun update(transform: (AppSettings) -> AppSettings) = storage.update(transform)
             override val backup get() = error("not used")
             override val versions get() = error("not used")
+            override val covers get() = error("not used")
             override suspend fun cacheSizeBytes() = 0L
             override suspend fun clearCache() = Unit
         }
@@ -162,6 +164,44 @@ class LocalBackendTest {
         assertEquals("MusicFree", repo.lyricChannel.first())
     }
 
+    @Test fun lyricsChosenByHandComeBeforeEverythingElse() = runBlocking {
+        val own = Lyrics(listOf(LyricLine(1_000, 1_000, "Chosen", null), LyricLine(2_000, 1_000, "More", null)), null, emptyList(), false)
+        fun at(id: Long, source: String = "LRCLIB", lyrics: Lyrics? = own) = LyricOption(source, fixtureSong.copy(id = id), lyrics)
+        val channels = FoundChannels(listOf(600L to listOf(at(1), at(3)), 0L to listOf(at(2, "plugin", null), at(1)), 50L to null))
+        val folder = java.nio.file.Files.createTempDirectory("lyrics").toFile()
+        fun repo(channels: LyricChannels) = LiveLyricsRepository(cache, SessionRuntime(scope, CatalogIndex()), channels = channels, files = LyricFiles(folder))
+        val repo = repo(channels)
+        val seen = repo.options(file, " lake ").toList()
+        assertEquals("what comes later goes below, and nothing is shown twice", listOf(listOf(2L, 1L), listOf(2L, 1L, 3L), listOf(2L, 1L, 3L)), seen.map { s -> s.options.map { it.song.id } })
+        assertEquals(listOf(false, false, true), seen.map { it.done }); assertNull(seen.last().error)
+        repo.options(file, "  ").collect { }
+        assertEquals(listOf("lake" to channels.order(), null to channels.order()), channels.asked)
+        assertEquals(LyricSearch(emptyList(), true, AppError.Offline), lyrics(FoundChannels(listOf(0L to null, 0L to null))).options(file).toList().single())
+        assertEquals(LyricSearch(emptyList(), true), lyrics(FoundChannels(emptyList())).options(file).toList().single())
+
+        // none there, or none to be had: what is in use stays
+        assertEquals(AppError.Unknown("这一条没有歌词"), (repo.choose(file, at(2, lyrics = null)) as Outcome.Failure).error)
+        assertEquals(AppError.Offline, (repo.choose(file, at(404, lyrics = null)) as Outcome.Failure).error)
+        assertEquals(emptyMap<Long, LyricTuning>(), repo.tunings.value)
+        assertEquals(emptyList<String>(), channels.calls)
+
+        repo.choose(file, at(3))
+        assertEquals(LyricChoice("LRCLIB/3", "LRCLIB", "Lake · Two"), repo.tunings.value.getValue(file.id).choice)
+        repo.setOffset(file.id, 500)
+        // (also in a new process, and with the cache cleared)
+        withContext(Dispatchers.IO) { database.clearAllTables() }
+        val later = repo(channels)
+        assertEquals(Outcome.Success(own), later.lyrics(file)); assertEquals(Outcome.Success(own), later.lyrics(file.id))
+        assertEquals(own, later.cachedLyrics(file.id)?.value); assertEquals("LRCLIB", later.lyricChannel.first())
+        assertEquals(500L, later.tunings.value.getValue(file.id).offsetMs)
+        assertEquals("nothing was asked for", emptyList<String>(), channels.calls)
+
+        later.choose(file, null)
+        later.lyrics(file)
+        assertTrue("automatic again", channels.calls.isNotEmpty())
+        folder.deleteRecursively(); Unit
+    }
+
     @Test fun removesOnlyOneSearchTerm() = runBlocking {
         val search = LiveSearchRepository(context, cache, scope, SessionRuntime(scope, CatalogIndex()))
         search.clearHistory()
@@ -207,7 +247,7 @@ class LocalBackendTest {
         fun song(id: Long) = Track(id, "Song $id", listOf(ArtistRef(1, "A")), AlbumRef(1, "B", null), 1_000, Fee.FREE, Quality.HIGHER, true, null)
         suspend fun ids() = history.observe(LOCAL_ACCOUNT_ID).first().map { it.id }
         for (i in 1L..4L) history.record(LOCAL_ACCOUNT_ID, song(i), i * 10)
-        history.remove(LOCAL_ACCOUNT_ID, 3); assertEquals(listOf(4L, 2L, 1L), ids())
+        history.remove(LOCAL_ACCOUNT_ID, listOf(3L)); assertEquals(listOf(4L, 2L, 1L), ids())
         history.record(LOCAL_ACCOUNT_ID, song(3)); assertEquals(listOf(3L, 4L, 2L, 1L), ids())
         history.remove(LOCAL_ACCOUNT_ID, null); assertTrue(ids().isEmpty())
         history.record(LOCAL_ACCOUNT_ID, song(1)); assertEquals(listOf(1L), ids())

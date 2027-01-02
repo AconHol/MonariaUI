@@ -91,7 +91,7 @@ class FakeBackend(
         override suspend fun myPlaylists() = ok(listOf(favorites.summary) + lists.values.map { it.summary })
         override suspend fun subscribedPlaylists() = ok(emptyList<PlaylistSummary>())
         override fun recentTracks(): Flow<List<Track>> = recent
-        override suspend fun removeRecent(trackId: Long) = recent.update { list -> list.filterNot { it.id == trackId } }
+        override suspend fun removeRecent(vararg trackIds: Long) = recent.update { list -> list.filterNot { it.id in trackIds } }
         override suspend fun clearRecent() { recent.value = emptyList() }
     }
 
@@ -150,17 +150,22 @@ class FakeBackend(
                 is Outcome.Success -> ok(save(sheet.name, list.value.tracks))
             }
         }
-        private suspend fun edit(id: Long, ids: List<Long>, add: Boolean): Outcome<Unit> {
-            if (id == SampleData.LIKED_ID) liked.update { if (add) it + ids else it - ids.toSet() }
-            lists[id]?.let { list ->
-                val tracks = if (add) (list.tracks + catalogTracks.filter { it.id in ids }).distinctBy { it.id }
-                    else list.tracks.filterNot { it.id in ids }
-                lists[id] = PlaylistDetail(list.summary.copy(trackCount = tracks.size, coverUrl = tracks.firstOrNull()?.album?.coverUrl), tracks)
-            }
+        /** How many songs more or fewer there are then. */
+        private fun edit(id: Long, change: (List<Track>) -> List<Track>): Int {
+            val list = lists[id] ?: return 0
+            val tracks = change(list.tracks)
+            lists[id] = PlaylistDetail(list.summary.copy(trackCount = tracks.size, coverUrl = tracks.firstOrNull()?.album?.coverUrl), tracks)
+            return tracks.size - list.tracks.size
+        }
+        override suspend fun addTracks(playlistId: Long, tracks: List<Track>): Outcome<Int> {
+            if (playlistId == SampleData.LIKED_ID) liked.update { it + tracks.map(Track::id) }
+            return ok(edit(playlistId) { (it + tracks).distinctBy(Track::id) })
+        }
+        override suspend fun removeTracks(playlistId: Long, trackIds: List<Long>): Outcome<Unit> {
+            if (playlistId == SampleData.LIKED_ID) liked.update { it - trackIds.toSet() }
+            edit(playlistId) { songs -> songs.filterNot { it.id in trackIds } }
             return ok(Unit)
         }
-        override suspend fun addTracks(playlistId: Long, trackIds: List<Long>) = edit(playlistId, trackIds, true)
-        override suspend fun removeTracks(playlistId: Long, trackIds: List<Long>) = edit(playlistId, trackIds, false)
         override suspend fun setSubscribed(playlistId: Long, subscribed: Boolean) = ok(Unit)
     }
 
@@ -201,6 +206,12 @@ class FakeBackend(
             val end = offset + batch.size
             return ok(Page(batch, end.toString().takeIf { end < hits.size }))
         }
+        override suspend fun lyrics(words: String, next: String?): Outcome<Page<SearchHit>> {
+            val wanted = LyricWords(words)
+            val hits = catalogTracks.mapNotNull { track -> wanted.line(LyricWords.linesOf(SampleData.lyrics(track.id)))?.let { SearchHit.T(track, it) } }
+            val offset = next?.toIntOrNull() ?: 0
+            return ok(Page(hits.drop(offset).take(4), (offset + 4).takeIf { it < hits.size }?.toString()))
+        }
         override val history: StateFlow<List<String>> = historyFlow.asStateFlow()
         override suspend fun addHistory(keyword: String) = historyFlow.update { (listOf(keyword) + it.filter { h -> h != keyword }).take(20) }
         override suspend fun removeHistory(keyword: String) {
@@ -210,7 +221,27 @@ class FakeBackend(
     }
 
     val lyrics = object : LyricsRepository {
-        override suspend fun lyrics(trackId: Long) = ok(if (trackId % 2L == 1L) SampleData.lyricsWithIntro else SampleData.lyrics)
+        private val chosen = mutableMapOf<Long, Lyrics>()
+        override val tunings = MutableStateFlow<Map<Long, LyricTuning>>(emptyMap())
+        override suspend fun lyrics(trackId: Long) = ok(chosen[trackId] ?: SampleData.lyrics(trackId))
+        override suspend fun setOffset(trackId: Long, ms: Long) = tunings.update { it + (trackId to (it[trackId] ?: LyricTuning()).copy(offsetMs = ms.coerceIn(-MAX_LYRIC_OFFSET, MAX_LYRIC_OFFSET))) }
+        // (what is asked for by other words: the same again, and nothing for "无")
+        override fun options(track: Track, query: String?) = kotlinx.coroutines.flow.flow {
+            delay(500)
+            val rows = SampleData.lyricOptions(track).takeIf { query != "无" }.orEmpty()
+            if (rows.isNotEmpty()) { emit(LyricSearch(rows.take(3), false)); delay(900) }
+            emit(LyricSearch(rows, true))
+        }
+        override suspend fun choose(track: Track, option: LyricOption?): Outcome<Unit> {
+            if (option != null && option.lyrics == null) { delay(700); return Outcome.Failure(AppError.Unknown("这一条没有歌词")) }
+            return keep(track.id, option?.let { LyricChoice(it.id, it.source, it.song.name) }, option?.lyrics)
+        }
+        override suspend fun chooseFile(track: Track, uri: String) = keep(track.id, LyricChoice("$LYRIC_FILE/$uri", LYRIC_FILE, "歌词.lrc"), SampleData.lyrics)
+        private fun keep(id: Long, choice: LyricChoice?, lyrics: Lyrics?): Outcome<Unit> {
+            if (lyrics == null) chosen.remove(id) else chosen[id] = lyrics
+            tunings.update { it + (id to LyricTuning(choice = choice)) }
+            return Outcome.Success(Unit)
+        }
     }
 
     val downloads = object : DownloadRepository {
@@ -243,6 +274,11 @@ class FakeBackend(
         override val backup = object : LocalBackup {
             override suspend fun export(uri: String, includeScripts: Boolean) = Outcome.Success(Unit)
             override suspend fun restore(uri: String, replace: Boolean) = Outcome.Success(Unit)
+        }
+        override val covers = object : CustomCovers {
+            override val pictures = MutableStateFlow(emptyMap<String,String>())
+            override suspend fun set(key: String, uri: String) = Outcome.Success(pictures.update { it + (key to uri) })
+            override suspend fun reset(key: String) = pictures.update { it - key }
         }
         override val versions = object : LocalVersions {
             private val saved = mutableMapOf<Long,SongVersion>()
@@ -397,7 +433,7 @@ class FakePlayback(private val clock: () -> Long, private val scope: CoroutineSc
         seekTo(found.positionMs)
     }
     override fun forget(id: String) = show(kept.value.filter { it.shown.id != id })
-    override fun playNext(track: Track) = s.update { it.copy(queue = it.queue.toMutableList().apply { add(it.index + 1, track) }) }
+    override fun playNext(tracks: List<Track>) = s.update { it.copy(queue = it.queue.toMutableList().apply { addAll((it.index + 1).coerceAtMost(size), tracks) }) }
     override fun enqueue(tracks: List<Track>) = s.update { it.copy(queue = it.queue + tracks) }
     override fun skipTo(index: Int, resume: Boolean) = s.update { at(index, it.copy(isPlaying = resume || it.isPlaying)) }
     override fun removeAt(index: Int) = s.update { st ->

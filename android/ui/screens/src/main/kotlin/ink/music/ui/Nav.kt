@@ -34,6 +34,7 @@ sealed interface Route {
     data object LocalPlayback : Route
     /** The recordings a song can be played from. */
     data class Versions(val id: Long) : Route
+    data class LyricPick(val id: Long) : Route
     data class CatalogSources(val charts: Boolean) : Route
     data object RecPlaylists : Route
     data object DesktopLyricSettings : Route
@@ -44,6 +45,8 @@ sealed interface Route {
     data object Local : Route            // v16 本地音乐
     data object Sources : Route
     data class SourceLog(val id: String) : Route
+    /** 用户变量: what the plugin with this id asks its user for. */
+    data class SourceVariables(val id: String) : Route
     data object CrashLogs : Route
     data class CrashReport(val id: String) : Route
     data object LocalSettings : Route
@@ -67,10 +70,11 @@ val Route.title: String get() = when (this) {
     is Route.CatalogSources -> if (charts) tx("排行榜来源") else tx("搜索来源")
     Route.LocalPlayback -> tx("播放来源")
     is Route.Versions -> tx("换一个版本")
+    is Route.LyricPick -> tx("切换歌词")
     Route.LyricSources -> tx("歌词来源顺序"); Route.PanelWidth -> tx("播放侧栏宽度")
     Route.ListTools -> tx("新建歌单")
     Route.ImportPlaylist -> tx("导入歌单")
-    Route.Sources -> tx("音源管理"); is Route.SourceLog -> tx("调试日志")
+    Route.Sources -> tx("音源管理"); is Route.SourceLog -> tx("调试日志"); is Route.SourceVariables -> tx("用户变量")
     Route.CrashLogs -> tx("崩溃日志"); is Route.CrashReport -> tx("崩溃")
     Route.Local -> tx("本地音乐"); Route.LocalSettings -> tx("本地音乐设置"); Route.DownloadSettings -> tx("下载设置")
     is Route.LocalGroup -> if (kind == LocalGroupKind.FOLDER) folderName(key) else key
@@ -108,9 +112,17 @@ class Nav(start: List<Route> = listOf(Route.Home)) {
     var findTick by androidx.compose.runtime.mutableIntStateOf(0)
     /** Song whose "more" menu is open. */
     var removedFromList by mutableStateOf<Pair<Long,Long>?>(null)
+    /** The songs ticked on the pages that can show boxes (多选), and those being put into a playlist. */
+    internal val picks = androidx.compose.runtime.mutableStateMapOf<Route, Pick>()
+    internal var pickInto by mutableStateOf<PickInto?>(null)
+    /** Work that goes on when its page is left. */
+    internal var work: kotlinx.coroutines.CoroutineScope? = null
     internal var historyMenu by mutableStateOf<HistoryMenu?>(null)
     internal var versionTarget by mutableStateOf<ink.music.core.model.Track?>(null)
+    internal var lyricTarget by mutableStateOf<ink.music.core.model.Track?>(null)
     internal var playlistResult by mutableStateOf<Pair<Long,String>?>(null)
+    /** the playlist whose cover is being chosen */
+    var coverList by mutableStateOf<ink.music.core.model.PlaylistSummary?>(null)
     internal var playlistMenu by mutableStateOf<PlaylistMenu?>(null)
     var menuTrack by mutableStateOf<ink.music.core.model.Track?>(null)
     /** The "more" menu opens at its 播放速度 page (a speed key); taken by the menu as it opens. */

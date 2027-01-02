@@ -65,21 +65,22 @@ fun LyricShareSheet(req: LyricShareReq, onClose: () -> Unit) {
     val positionAtOpen = remember(req) {
         b.playback.state.value.let { if (it.current?.id == t.id) it.positionNow() else 0L }
     }
+    val offset = lyricTuning(t.id)?.offsetMs ?: 0L
     val instrumental = ly?.isPureMusic == true
     var header by remember(req) { mutableStateOf(DEFAULT_CARD_HEADER) }
     var body by remember(req) { mutableStateOf(tx("纯音乐")) }
     LaunchedEffect(req, lines) {
         if (picked.isEmpty() && lines.isNotEmpty()) {
-            val i = (if (req.line < 0) ly?.indexAt(positionAtOpen) ?: 0 else req.line).coerceIn(0, lines.size - 1)
+            val i = (if (req.line < 0) ly?.indexAt(positionAtOpen - offset) ?: 0 else req.line).coerceIn(0, lines.size - 1)
             picked = listOfNotNull(i, (i + 1).takeIf { it < lines.size && lines[it].text.isNotBlank() }).filter { lines[it].text.isNotBlank() }.toSet()
         }
     }
     var cover by remember(t.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(t.id) { cover = loadCardCover(ctx, t.album.coverUrl) }
+    LaunchedEffect(t.id, t.cover) { cover = loadCardCover(ctx, t.cover) }
     val selected = picked.sorted().mapNotNull { i -> lines.getOrNull(i)?.let { i to it } }
     val chosen = if (instrumental) listOfNotNull(body.trim().takeIf { it.isNotEmpty() }?.let { it to null }) else
         selected.map { (i, line) -> line.text to (if (tr) ly?.translationAt(i) else null) }
-    val startMs = (if (instrumental) positionAtOpen else selected.minOfOrNull { it.second.startMs } ?: 0L)
+    val startMs = (if (instrumental) positionAtOpen else selected.minOfOrNull { it.second.startMs }?.plus(offset) ?: 0L)
         .coerceIn(0L, if (t.durationMs > 0) t.durationMs - 1L else 86_400_000L)
     val draft = CardDraft(header.trim().ifEmpty { DEFAULT_CARD_HEADER }, chosen, t.cardCue(startMs))
     var rendered by remember(req) { mutableStateOf<ReadyCard?>(null) }

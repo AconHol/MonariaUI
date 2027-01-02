@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.audio.DecoderAudioRenderer
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import ink.music.core.model.AppSettings
 import ink.music.core.testing.FakeBackend
+import ink.music.playback.FineSink
 import ink.music.playback.usb.qiny.HardwareVolumeRange
 import ink.music.playback.usb.qiny.UsbAudioOutputFormat
 import java.io.File
@@ -122,8 +123,7 @@ class UsbRouteTest {
         assertTrue(exclusive.on)
         val main = Handler(Looper.getMainLooper())
         val output = UsbOutput({ from, event -> main.post { route.on(from, event) } })
-        fun own(float: Boolean) = DefaultAudioSink.Builder(context).setEnableFloatOutput(float).setAudioOutputProvider(output).build()
-        val sink = RoutedAudioSink(DefaultAudioSink.Builder(context).build(), own(true), own(false), output)
+        val sink = RoutedAudioSink(DefaultAudioSink.Builder(context).build(), FineSink(context, output), output)
         player = ExoPlayer.Builder(context, RenderersFactory { handler, _, audio, _, _ -> arrayOf(PcmRenderer(handler, audio, sink)) }).build()
         route = UsbRoute(context, player, output, exclusive, { pauseWhenGone }, { volume = it }, { there })
         player.setMediaItems(listOf(MediaItem.fromUri(song(40)), MediaItem.fromUri(song(40))))

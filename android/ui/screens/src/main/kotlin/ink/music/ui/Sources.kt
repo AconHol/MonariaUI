@@ -8,12 +8,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -103,6 +111,7 @@ fun LocalPage(nav: Nav) {
     val folderRows = rememberLeaving(folders) { it.key }
     val arrived = remember(tracks) { android.os.SystemClock.uptimeMillis() }
     val ctx = QueueContext(QueueContext.Type.CUSTOM, null, tx("本地音乐"))
+    PickPage(if (tab == 0) tracks else emptyList(), if (tab == 0) shown else emptyList(), of = tab, download = false) {
     InkLazyColumn(Modifier.fillMaxSize().pageSwap(swap), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("本地音乐")) { Box(Modifier.size(38.dp).tap { nav.go(Route.LocalSettings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) } } }
         item {
@@ -197,7 +206,8 @@ fun LocalPage(nav: Nav) {
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { PickRoom() }
+    }
     }
 }
 
@@ -216,7 +226,6 @@ fun LocalSettingsPage(nav: Nav) {
         item { PageHeader(nav, tx("本地音乐设置")) }
         item {
             SettingRow(tx("忽略短音频"), value = if (s.localMinSec == 0) tx("不过滤") else txf("短于 %d 秒", s.localMinSec)) { nav.go(Route.SettingsChoice("localMin")) }
-            SettingRow(tx("回放增益"), value = choices().getValue("gain").label(s)) { nav.go(Route.SettingsChoice("gain")) }
             SettingRow(tx("重新扫描")) { scope.launch { b.local.rescan() } }
             Group(tx("文件夹"))
             if (folders.isEmpty()) Txt(tx("还没有扫描到文件夹"), 12.sp, color = p.mu, modifier = Modifier.padding(vertical = 10.dp))
@@ -348,6 +357,8 @@ internal fun SourcesPage(nav: Nav) {
                         SettingRow(tx("启用"), sw=sc.enabled,enabled = !row.leaving && !busy) {
                             scope.launch { b.sources.setEnabled(sc.id,!sc.enabled) }
                         }
+                        if (sc.variables.isNotEmpty()) SettingRow(tx("用户变量"), enabled = !row.leaving,
+                            value = if (b.sources.variables(sc.id).isEmpty()) tx("未填写") else "") { nav.go(Route.SourceVariables(sc.id)) }
                         if (sc.catalogCapable) {
                             SettingRow(tx("曲库"), value = "", enabled = !row.leaving) {
                                 nav.go(Route.SettingsChoice("localCatalog"))
@@ -407,6 +418,66 @@ internal fun ImportLink(busy: Boolean, playlist: Boolean = false, onImport: (Str
                 Txt(when (k) { 0 -> tx("粘贴"); 2 -> tx("正在导入…"); else -> tx("导入") }, 13.sp, weight = FontWeight.SemiBold,
                     color = if (k == 1 && valid) p.bg else if (k == 1) p.mu else p.fg)
             }
+        }
+    }
+}
+
+/** What a plugin asks its user for: the address of their own server, a name, a password. */
+@Composable
+internal fun SourceVariablesPage(nav: Nav, id: String) {
+    val ink = LocalInk.current; val p = ink.palette
+    val sources = LocalBackend.current.sources
+    val scope = rememberCoroutineScope()
+    val scripts by sources.scripts.collectAsStateWithLifecycle()
+    val source = scripts.find { it.id == id }
+    val asked = source?.variables.orEmpty()
+    val values = remember(id) { mutableStateMapOf<String, String>().apply { putAll(sources.variables(id)) } }
+    var kept by remember(id) { mutableStateOf(values.toMap()) }
+    // (spaces around an address or a name are a slip of the keyboard; a password is taken as it is typed)
+    val filled = asked.associate { it.key to values[it.key].orEmpty().let { text -> if (it.secret) text else text.trim() } }.filterValues { it.isNotEmpty() }
+    val hide = rememberHideKeyboard()
+    InkLazyColumn(Modifier.fillMaxSize().aboveKeyboard(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad)) {
+        item {
+            PageHeader(nav, tx("用户变量"))
+            source?.let { Group(it.name) }
+        }
+        items(asked, key = { it.key }) { ask ->
+            var open by remember { mutableStateOf(!ask.secret) }
+            Column(Modifier.padding(top = 12.dp)) {
+                Txt(ask.name, 13.sp, maxLines = 2)
+                Row(Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 42.dp).border(1.dp, p.ln).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).padding(vertical = 8.dp).padding(end = 10.dp), contentAlignment = Alignment.CenterStart) {
+                        val text = values[ask.key].orEmpty()
+                        // (stays in place behind the text, so the field keeps its height)
+                        ask.hint?.let { Txt(it, 13.sp, color = p.mu, maxLines = 3, modifier = Modifier.alpha(if (text.isEmpty()) 1f else 0f)) }
+                        BasicTextField(text, { values[ask.key] = it }, singleLine = true, textStyle = fieldStyle(13.sp),
+                            cursorBrush = SolidColor(p.fg), modifier = Modifier.fillMaxWidth(),
+                            visualTransformation = if (open) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = if (ask.secret) KeyboardType.Password else KeyboardType.Text,
+                                imeAction = if (ask == asked.last()) ImeAction.Done else ImeAction.Next))
+                    }
+                    if (ask.secret) Box(Modifier.size(64.dp, 42.dp).tap { open = !open }, contentAlignment = Alignment.Center) {
+                        Refresh(open) { Txt(if (it) tx("隐藏") else tx("显示"), 13.sp, weight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+        }
+        item {
+            val changed = filled != kept
+            Refresh(changed to kept.isNotEmpty(), Modifier.padding(top = 18.dp).fillMaxWidth()) { (ready, some) ->
+                Box(Modifier.fillMaxWidth().height(42.dp).border(1.dp, if (ready) p.fg else p.ln).background(if (ready) p.fg else p.bg).tap {
+                    if (ready && filled != kept) scope.launch {
+                        hide()
+                        sources.setVariables(id, filled)
+                        kept = filled
+                        clearMemo()   // (lists that came from the server before)
+                    }
+                }, contentAlignment = Alignment.Center) {
+                    Txt(if (!ready && some) tx("已保存") else tx("保存"), 13.sp, weight = FontWeight.SemiBold, color = if (ready) p.bg else p.mu)
+                }
+            }
+            Txt(tx("填写的内容只保存在本机，并提供给这个插件使用。"), 11.sp, color = p.mu, maxLines = 3, modifier = Modifier.padding(top = 10.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

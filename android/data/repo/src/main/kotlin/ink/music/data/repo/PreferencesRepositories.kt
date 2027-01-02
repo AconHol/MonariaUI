@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 internal class LiveSearchRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val cache: LocalCache, @BackendScope scope: CoroutineScope, private val session: SessionRuntime,
+    private val inLyrics: SongsByLyrics? = null,
 ) : SearchRepository {
     private fun historyKey(owner: Long) = stringPreferencesKey(if (owner == 0L) "search_history" else "search_history:$owner")
     override val history = combine(context.localPreferences(), session.session) { prefs, current ->
@@ -53,6 +54,9 @@ internal class LiveSearchRepository @Inject constructor(
         val account = session.catalogAccount(source) ?: return unsupported
         return account.remote(account.catalog) { search(keyword.trim(), type, offset, PAGE_SIZE) }
     }
+
+    override suspend fun lyrics(words: String, next: String?): Outcome<Page<SearchHit>> =
+        inLyrics?.find(words, next) ?: Outcome.Success(Page(emptyList(), null))
 
     override suspend fun addHistory(keyword: String) {
         val key = historyKey(session.ready().ownerId)
@@ -131,6 +135,7 @@ internal class LiveSettingsRepository @Inject constructor(
     private val backupProvider: javax.inject.Provider<BackupService>,
     private val versionsProvider: javax.inject.Provider<VersionResolver>,
     private val storage: SettingsStorage, private val caches: Set<@JvmSuppressWildcards StreamCacheControl>,
+    override val covers: CoverFiles,
     @BackendScope scope: CoroutineScope,
 ) : SettingsRepository {
     override val backup get() = backupProvider.get()

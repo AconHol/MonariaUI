@@ -279,6 +279,30 @@ class LxRuntimeTest {
         }
     }
 
+    @Test fun aScriptWithoutANetworkIsToldFromOneWithoutTheSong() = runBlocking {
+        suspend fun offline(url: String, waitMs: Long = 5_000): Boolean {
+            // as many scripts do: what went wrong is not passed on
+            val runtime = ScriptRuntime(init + """
+                lx.on('request', () => new Promise((resolve, reject) => lx.request('$url',{},(error,reply) => reject(Error('no song')))))
+            """) {}
+            try {
+                runtime.describe()
+                val since = runtime.watch()
+                val error = runCatching { runtime.call(request, waitMs) }.exceptionOrNull() as ScriptError
+                return since(error.reason == TIMED_OUT)
+            } finally { runtime.close() }
+        }
+        val server = MockWebServer()
+        server.start()
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertFalse(offline(server.url("/").toString()))
+        server.enqueue(MockResponse().setBody("late").setHeadersDelay(20, TimeUnit.SECONDS))
+        assertTrue("no reply in time", offline(server.url("/").toString(), 1_500))
+        val closed = server.url("/").toString()
+        server.shutdown()
+        assertTrue("nobody there", offline(closed))
+    }
+
     @Test fun timeoutAndBadScriptAreContained() = runBlocking {
         assertTrue(runCatching { executeScript("!@#") }.isFailure)
         assertTrue(runCatching { executeScript("while (true) {}", timeoutMs = 250) }.isFailure)

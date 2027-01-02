@@ -75,7 +75,7 @@ internal fun artists(period: Period, today: LocalDate, moments: List<ListenedMom
         val own = songs[n].orEmpty().map(ListenedSong::track)
         // the page of the platform they were heard on most that has one of theirs; none for songs that are only in a list, or where the platform did not say who it is
         val page = own.firstNotNullOfOrNull { t -> if (t.platform == Platform.IMPORTED) null else t.artists.firstOrNull { artistKey(it.name) == n }?.id?.takeIf { it !in NO_ID } } ?: 0
-        Heard(page, name[n].orEmpty(), own.firstNotNullOfOrNull { it.album.coverUrl }, ms[n] ?: 0, bond, some.keys.sorted())
+        Heard(page, name[n].orEmpty(), own.firstNotNullOfOrNull { it.cover }, ms[n] ?: 0, bond, some.keys.sorted())
     })
 }
 

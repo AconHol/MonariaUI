@@ -1,6 +1,8 @@
 package ink.music.data.repo
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -50,6 +52,30 @@ internal suspend fun <T : Any> resolveRecording(
     return null
 }
 
+/** Nothing could be asked: no answer, which is not the same as no. */
+class Unreached : IOException()
+
+/** What came of asking the sources for a song whose remembered version is [saved]; [rejected] as in [VersionResolver.reject]. */
+internal class Asked(private val saved: SongVersion?, rejected: Map<Pair<String,Long>,Boolean>) {
+    /** Something did not answer. */
+    var lost = rejected.containsValue(true)
+    private var answered = false
+    /** [saved] is as good as before: only the network kept it from playing. */
+    var keep = saved != null && rejected[saved.source to saved.song.id] == true
+        private set
+    /** No source said no, they were all out of reach. */
+    val offline get() = lost && !answered
+
+    /** What [play] gives for [version]; it throws [Unreached] if it could not ask. */
+    suspend fun <T: Any> ask(version: SongVersion, play: suspend (SongVersion) -> T?): T? = try {
+        play(version).also { if (it == null) answered = true }
+    } catch (_: Unreached) {
+        lost = true
+        if (version.source == saved?.source && version.song.id == saved.song.id) keep = true
+        null
+    }
+}
+
 @Singleton
 class VersionResolver @Inject internal constructor(
     @ApplicationContext private val context: Context,
@@ -58,7 +84,8 @@ class VersionResolver @Inject internal constructor(
 ) : LocalVersions {
     private val failed = MutableStateFlow(emptySet<Long>())
     override val unavailable = failed.asStateFlow()
-    private val rejected = ConcurrentHashMap<Long,Set<Pair<String,Long>>>()
+    // (true: only the network failed)
+    private val rejected = ConcurrentHashMap<Long,Map<Pair<String,Long>,Boolean>>()
     private val preferred = stringPreferencesKey("local_versions")
     internal suspend fun snapshot() = versions.first()
     internal suspend fun restore(data: Map<Long,StoredVersion>, replace: Boolean) {
@@ -95,7 +122,7 @@ class VersionResolver @Inject internal constructor(
         } catch (_: IOException) { /* Playback can continue without persistent memory. */ }
     }
 
-    private inner class Lookup(val input: Track, val owner: CacheAccount, val list: List<LxScript>) {
+    private inner class Lookup(val input: Track, val owner: CacheAccount, val list: List<LxScript>, val onLost: () -> Unit = {}) {
         private val cached = ConcurrentHashMap<String,List<Track>>()
         suspend fun search(key: String): List<Track> {
             cached[key]?.let { return it }
@@ -104,6 +131,7 @@ class VersionResolver @Inject internal constructor(
                 val account = session.anonymous(owner,key) ?: return emptyList()
                 val query = "${input.name} ${input.artistText}"
                 val result = account.remote(account.catalog) { search(query,SearchType.TRACK,0,30) }
+                if (result == Outcome.Failure(AppError.Offline)) onLost()
                 (result as? Outcome.Success)?.value?.items.orEmpty().filterIsInstance<SearchHit.T>().map { it.track }
             }
             val matches = rows.asSequence().filter { abs(it.durationMs - input.durationMs) <= 3000 && input.sameRecording(it) }
@@ -130,10 +158,20 @@ class VersionResolver @Inject internal constructor(
         }
     }
 
-    private suspend fun <T> attempt(ms: Long = 15_000, block: suspend () -> T): T? = try {
-        withTimeoutOrNull(ms) { block() }
-    } catch (cancel: CancellationException) { throw cancel }
-    catch (_: Exception) { null }
+    private suspend fun <T> attempt(ms: Long = 15_000, block: suspend () -> T): T? = try { reach(ms, block) } catch (_: Unreached) { null }
+
+    /** What [block] gives, null if it fails. */
+    private suspend fun <T> reach(ms: Long, block: suspend () -> T): T? {
+        var done = false
+        val found = try { withTimeoutOrNull(ms) { block().also { done = true } } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: IOException) { null }
+            catch (_: Exception) { return null }
+        return if (done) found else throw Unreached()
+    }
+
+    private fun online() = context.getSystemService(ConnectivityManager::class.java)
+        ?.let { it.getNetworkCapabilities(it.activeNetwork) }?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
     override suspend fun candidates(track: Track): List<SongVersion> = withContext(Dispatchers.IO) {
         val owner = session.cacheAccount()
@@ -147,34 +185,42 @@ class VersionResolver @Inject internal constructor(
         if (owner.valid()) rows else emptyList()
     }
 
-    /** A resolved URL can still fail in Media3. Exclude that version for this attempt. */
-    fun reject(trackId: Long, source: String, versionId: Long): Boolean {
+    /** A resolved URL can still fail in Media3. Exclude that version for this attempt. [passing]: only the network failed, so it stays the remembered one. */
+    fun reject(trackId: Long, source: String, versionId: Long, passing: Boolean): Boolean {
         val prior = rejected[trackId].orEmpty()
         val key = source to versionId
         if (key in prior || prior.size >= 24) return false
-        rejected[trackId] = prior + key
+        rejected[trackId] = prior + (key to passing)
         return true
     }
 
     fun playing(trackId: Long) { rejected.remove(trackId) }
 
+    /**
+     * [track] from whichever source has it, null if none does.
+     * @throws Unreached without a network: then nothing is known, and nothing is forgotten.
+     */
     suspend fun <T: Any> resolve(track: Track, config: AppSettings, play: suspend (SongVersion) -> T?): T? {
         val owner = session.cacheAccount()
         val list = scripts.installed()
         val order = config.playbackSources(list,scripts.activeId.value)
-        val lookup = Lookup(track,owner,list)
-        val resolved = resolveRecording(track, order, remembered(track), rejected[track.id].orEmpty(),
-            { key -> attempt { lookup.find(key,false) }.orEmpty() },
-            { if (owner.valid()) attempt(if (list.any { row -> row.id == it.source }) 35_000 else 15_000) { play(it) } else null })
+        val saved = remembered(track)
+        val gone = rejected[track.id].orEmpty()
+        val asked = Asked(saved,gone)
+        val lookup = Lookup(track,owner,list) { asked.lost = true }
+        val resolved = resolveRecording(track, order, saved, gone.keys,
+            { key -> try { reach(15_000) { lookup.find(key,false) }.orEmpty() } catch (_: Unreached) { asked.lost = true; emptyList() } },
+            { if (owner.valid()) asked.ask(it) { version -> reach(if (list.any { row -> row.id == version.source }) 35_000 else 15_000) { play(version) } } else null })
         if (!owner.valid()) return null
         if (resolved == null) {
             rejected.remove(track.id)
-            failed.update { it + track.id }
-            save(track,null)
+            if (asked.offline || !online()) throw Unreached()
+            // (what is remembered stays: it is tried first the next time, and costs nothing)
+            if (!asked.lost) failed.update { it + track.id }
             return null
         }
         failed.update { it - track.id }
-        save(track,resolved.first)
+        if (!asked.keep) save(track,resolved.first)
         return resolved.second
     }
 }

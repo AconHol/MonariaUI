@@ -150,6 +150,7 @@ internal fun PlaylistMenuSheet(request: PlaylistMenu, nav: Nav, release: () -> U
                 when (current) {
                     ListAction.MENU -> {
                         SettingRow(tx("重命名"),icon=Ic.list,enabled = !saving) { action = ListAction.RENAME }
+                        CoverRows(list) { note = it }
                         SettingRow(tx("删除"),icon=Ic.trash, enabled = !saving) { action = ListAction.DELETE }
                     }
                     ListAction.RENAME -> ListName(list.name,tx("保存"),saving) { save(it) }

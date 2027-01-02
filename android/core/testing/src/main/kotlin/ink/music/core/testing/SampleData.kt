@@ -110,4 +110,15 @@ object SampleData {
     )
     private fun later(line: Int) = if (line < 3) 6_000L else 16_000L
 
+    fun lyrics(trackId: Long) = if (trackId % 2L == 1L) lyricsWithIntro else lyrics
+
+    /** 切换歌词: what is found for a song. One has other lines, one has no lyrics after all. */
+    fun lyricOptions(track: Track): List<LyricOption> {
+        fun row(id: Long, name: String, ms: Long, lyrics: Lyrics?, source: String = "LRCLIB") = LyricOption(source, track.copy(id = id, name = name, durationMs = ms), lyrics)
+        val byLine = lyrics.copy(lines = lyrics.lines.map { it.copy(words = null) }, translation = null)
+        val other = byLine.copy(lines = byLine.lines.mapIndexed { i, l -> l.copy(text = "另一版歌词的第 ${i + 1} 行") })
+        return listOf(row(1, track.name, track.durationMs, lyrics), row(2, track.name, track.durationMs + 1_000, other), row(3, track.name, track.durationMs, null, "LX"),
+            row(4, track.name + "（现场）", track.durationMs + 24_000, lyricsWithIntro), row(5, track.name, 0, byLine.copy(lines = byLine.lines.map { it.copy(startMs = 0) })))
+    }
+
 }

@@ -17,6 +17,7 @@ import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.session.CacheBitmapLoader
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import ink.music.core.contract.songCover
 import ink.music.core.model.AppSettings
 import ink.music.core.model.ThemeId
 import ink.music.playback.usb.UsbRoute
@@ -30,6 +31,15 @@ private val USB_VOLUME = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).set
 internal class SessionArtworkPlayer(player: Player) : ForwardingSimpleBasePlayer(player) {
     private var tint: ThemeId? = null
     private var lyric: String? = null
+
+    private var covers = emptyMap<String, String>()
+
+    /** The pictures the user chose for songs, shown in place of their own covers. */
+    fun setCovers(pictures: Map<String, String>) {
+        if (covers == pictures) return
+        covers = pictures
+        invalidateState()
+    }
 
     private var usbVolume: Int? = null
     private var usb: UsbRoute? = null
@@ -78,9 +88,11 @@ internal class SessionArtworkPlayer(player: Player) : ForwardingSimpleBasePlayer
         val state = super.getState().withUsbVolume()
         val theme = tint
         val line = lyric
-        val original = state.currentMetadata.artworkUri
-        if ((theme == null || original == null) && line == null) return state
+        val chosen = if (covers.isEmpty()) null else getPlayer().currentMediaItem?.track()?.let { covers[songCover(it.id)] }?.let(Uri::parse)
+        val original = chosen ?: state.currentMetadata.artworkUri
+        if ((theme == null || original == null) && line == null && chosen == null) return state
         val metadata = state.currentMetadata.buildUpon()
+        if (chosen != null) metadata.setArtworkData(null, null).setArtworkUri(chosen)
         if (theme != null && original != null) {
             // A distinct URI gives Media3 a fresh artwork cache key, without changing the queue item.
             val tinted = Uri.Builder().scheme(TINTED_ARTWORK).authority(theme.name)

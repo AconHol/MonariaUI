@@ -48,12 +48,18 @@ data class CacheEntry(
 @Entity(tableName = "recent_tracks", primaryKeys = ["accountId", "trackId"])
 data class RecentEntry(val accountId: Long, val trackId: Long, val playedAt: Long, val track: String)
 
+data class CacheKey(val key: String, val savedAt: Long)
+
 private const val CLEARED = 0L
 
 @Dao
 interface BackendDao {
     @Query("SELECT * FROM cached_data WHERE `key` = :key")
     suspend fun get(key: String): CacheEntry?
+
+    /** The last one used first. */
+    @Query("SELECT `key`, savedAt FROM cached_data WHERE `key` GLOB :pattern ORDER BY accessOrder DESC, savedAt DESC")
+    suspend fun keys(pattern: String): List<CacheKey>
 
     @Upsert suspend fun put(entry: CacheEntry)
 
@@ -151,15 +157,17 @@ class LocalListeningHistory @Inject constructor(private val database: BackendDat
         }
     }
 
-    /** Takes one song out, or all. [marked]: a server lists them too, and what it says of before now does not count. */
-    suspend fun remove(accountId: Long?, trackId: Long?, marked: Boolean = false) {
+    /** Takes these songs out at once, or all. [marked]: a server lists them too, and what it says of before now does not count. */
+    suspend fun remove(accountId: Long?, trackIds: List<Long>?, marked: Boolean = false) {
         val account = accountId ?: 0L
         cacheIo {
             database.withTransaction {
-                val last = if (trackId == null) dao.recent(account).first().firstOrNull() else dao.recentTrack(account, trackId)
-                val now = maxOf(System.currentTimeMillis(), (last?.playedAt ?: 0L) + 1)
-                if (trackId == null) dao.clearRecent(account) else dao.removeRecent(account, trackId)
-                if (marked) dao.addRecent(RecentEntry(account, trackId ?: CLEARED, now, ""))
+                for (trackId in trackIds ?: listOf(null)) {
+                    val last = if (trackId == null) dao.recent(account).first().firstOrNull() else dao.recentTrack(account, trackId)
+                    val now = maxOf(System.currentTimeMillis(), (last?.playedAt ?: 0L) + 1)
+                    if (trackId == null) dao.clearRecent(account) else dao.removeRecent(account, trackId)
+                    if (marked) dao.addRecent(RecentEntry(account, trackId ?: CLEARED, now, ""))
+                }
             }
         }
     }

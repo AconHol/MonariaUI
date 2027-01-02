@@ -13,6 +13,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import dagger.hilt.android.EntryPointAccessors
 import ink.music.core.contract.LyricsRepository
+import ink.music.core.contract.offsetOf
 import ink.music.core.model.*
 import ink.music.data.repo.MediaHttp
 import ink.music.data.repo.SettingsStorage
@@ -57,7 +58,7 @@ internal class SongPublisher @Inject constructor(
     }
 
     private suspend fun words(track: Track, byWord: Boolean): String? = withTimeoutOrNull(20_000) {
-        (lyrics.lyrics(track) as? Outcome.Success)?.value?.let { LyricFormats.write(it, byWord) }?.takeIf(String::isNotBlank)
+        (lyrics.lyrics(track) as? Outcome.Success)?.value?.let { LyricFormats.write(LyricFormats.moved(it, lyrics.offsetOf(track.id)), byWord) }?.takeIf(String::isNotBlank)
     }
 
     private fun cover(address: String): ByteArray? {

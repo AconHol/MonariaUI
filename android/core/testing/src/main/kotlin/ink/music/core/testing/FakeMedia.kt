@@ -91,7 +91,9 @@ internal class FakeAudioSources(private val changed: () -> Unit) : AudioSources 
     private val catalog = sample.copy(id = "catalog",name = "示例曲库",platforms = emptySet(),
         type = SourceType.MUSICFREE,methods = setOf("search","getMediaSource","getLyric","getTopLists","getTopListDetail",
             "getRecommendSheetsByTag","getMusicSheetInfo","importMusicSheet"),
-        updateUrl = "https://example.invalid/test.js")
+        updateUrl = "https://example.invalid/test.js",
+        variables = listOf(SourceVariable("url","服务器地址","例如 https://example.invalid"),SourceVariable("username","用户名"),
+            SourceVariable("password","密码",secret = true)))
     private val broken = sample.copy(id = "broken",name = "示例音源（失败）",platforms = emptySet(),methods = emptySet(),
         status = LxStatus.Failed("脚本运行出错","ReferenceError: 'config' is not defined"))
     override val scripts = MutableStateFlow(listOf(sample,catalog,broken))
@@ -124,6 +126,9 @@ internal class FakeAudioSources(private val changed: () -> Unit) : AudioSources 
         changed()
         return Outcome.Success(script)
     }
+    private val filled = mutableMapOf<String,Map<String,String>>()
+    override fun variables(id: String) = filled[id].orEmpty()
+    override suspend fun setVariables(id: String, values: Map<String,String>) { filled[id] = values }
     override suspend fun importFile(uri: String) = add(uri)
     override suspend fun importUrl(url: String) = add(url)
     override suspend fun setActive(id: String?) {

@@ -89,11 +89,12 @@ fun DesktopLyricView(playback: PlaybackController, lyrics: LyricsRepository, set
         }
         val t = st.current ?: return@InkTheme
         var ly by remember(t.id) { mutableStateOf<Lyrics?>(null) }
-        LaunchedEffect(t.id) {
+        val tuning = lyrics.tunings.collectAsState().value[t.id]
+        LaunchedEffect(t.id, tuning?.choice?.id) {
             ly = runCatching { lyrics.cachedLyrics(t.id)?.value }.getOrNull()
                 ?: (runCatching { lyrics.lyrics(t) }.getOrNull() as? Outcome.Success)?.value
         }
-        val pos = rememberPosition(st)
+        val pos = rememberLyricPosition(rememberPosition(st), t.id, tuning)
         val line by remember(ly, t.id) { derivedStateOf {
             val l = ly
             when {

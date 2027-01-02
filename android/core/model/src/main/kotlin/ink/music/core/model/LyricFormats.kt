@@ -274,6 +274,10 @@ object LyricFormats {
         return LyricLine(start, lasts, if (tidy.isEmpty()) plain else tidy.joinToString("") { it.text }, tidy.takeIf { it.isNotEmpty() })
     }
 
+    /** [lyrics] with every time [by] ms later, for what cannot be told of an offset (a file). */
+    fun moved(lyrics: Lyrics, by: Long) = if (by == 0L) lyrics else
+        lyrics.copy(lines = lyrics.lines.map { it.moved(by) }, translation = lyrics.translation?.map { it.moved(by) })
+
     private fun LyricLine.moved(by: Long) = if (by == 0L) this else copy(startMs = (startMs + by).coerceAtLeast(0),
         words = words?.map { it.copy(startMs = (it.startMs + by).coerceAtLeast(0)) })
 

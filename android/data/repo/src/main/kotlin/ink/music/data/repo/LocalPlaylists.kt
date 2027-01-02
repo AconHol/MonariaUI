@@ -23,6 +23,17 @@ internal data class LocalCollection(
 ) {
     fun create(name: String, songs: List<Track>) = copy(next = next - 1,
         rows = rows + StoredPlaylistDetail(localList(next, name, songs.distinctBy(Track::id))))
+
+    /** With [songs] after what list [id] has, and how many of them are new to it. */
+    fun add(id: Long, songs: List<Track>): Pair<LocalCollection, Int> {
+        var new = 0
+        return update(id) { before ->
+            val after = (before.tracks + songs).distinctBy(Track::id)
+            new = after.size - before.tracks.size
+            localList(id, before.summary.name, after)
+        } to new
+    }
+
     fun update(id: Long, transform: (PlaylistDetail) -> PlaylistDetail?) = copy(rows = rows.mapNotNull {
         if (it.summary.id == id) transform(it.model())?.let(::StoredPlaylistDetail) else it
     })
@@ -88,6 +99,15 @@ internal class LocalPlaylists @Inject constructor(
         }
     }
 
+    /** The songs as they are shown: nothing is asked of the network. How many of them were not there yet. */
+    internal suspend fun add(owner: CacheAccount, id: Long, songs: List<Track>): Outcome<Int> {
+        var new = 0
+        return when (val result = edit(owner, id) { lists -> lists.add(id, songs).also { (_, n) -> new = n }.first }) {
+            is Outcome.Failure -> result
+            is Outcome.Success -> Outcome.Success(new)
+        }
+    }
+
     internal suspend fun change(owner: CacheAccount, id: Long, ids: List<Long>, add: Boolean): Outcome<Unit> {
         val requested = ids.toSet()
         val songs = if (!add) emptyList() else {
@@ -100,10 +120,8 @@ internal class LocalPlaylists @Inject constructor(
             requested.map { found[it] ?: return unsupported }
         }
         return edit(owner, id) { lists ->
-            lists.update(id) { before ->
-                val after = if (add) (before.tracks + songs).distinctBy(Track::id) else before.tracks.filterNot { it.id in requested }
-                localList(id, before.summary.name, after)
-            }
+            if (add) lists.add(id, songs).first
+            else lists.update(id) { before -> localList(id, before.summary.name, before.tracks.filterNot { it.id in requested }) }
         }.unitResult()
     }
 

@@ -13,10 +13,9 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.floor
 
 /**
- * 扬声器播放优化: the phone mixes everything at one sampling rate, and converts songs of another one with a filter made
+ * 扬声器与蓝牙播放优化: the phone mixes everything at one sampling rate, and converts songs of another one with a filter made
  * to be cheap. Here a song comes to that rate with [PcmResampler] before the system gets it, so there is nothing left
  * for the system to convert. (The idea is Qiny's.) [target]: the rate to play a song of the given one at; asked at the
  * beginning of every song.
@@ -25,13 +24,12 @@ import kotlin.math.floor
 internal class MixerRate(private val target: (song: Int) -> Int) : BaseAudioProcessor() {
     private var sampler: PcmResampler? = null
     private var made = AudioFormat.NOT_SET to AudioFormat.NOT_SET
-    private val dither = Dither()
     private var rest = false
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) return AudioFormat.NOT_SET
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) return AudioFormat.NOT_SET
         val rate = target(inputAudioFormat.sampleRate)
-        return if (rate == inputAudioFormat.sampleRate) AudioFormat.NOT_SET else AudioFormat(rate, inputAudioFormat.channelCount, C.ENCODING_PCM_16BIT)
+        return if (rate == inputAudioFormat.sampleRate) AudioFormat.NOT_SET else AudioFormat(rate, inputAudioFormat.channelCount, C.ENCODING_PCM_FLOAT)
     }
 
     override fun onFlush(streamMetadata: StreamMetadata) {
@@ -45,12 +43,12 @@ internal class MixerRate(private val target: (song: Int) -> Int) : BaseAudioProc
     override fun queueInput(inputBuffer: ByteBuffer) {
         val sampler = sampler ?: return
         val channels = inputAudioFormat.channelCount
-        val frames = inputBuffer.remaining() / (2 * channels)
+        val frames = inputBuffer.remaining() / (4 * channels)
         if (frames == 0) return
         val from = inputBuffer.order(ByteOrder.nativeOrder())
-        repeat(frames) { for (c in 0 until channels) sampler.put(c, from.getShort().toDouble()); sampler.next() }
-        val out = replaceOutputBuffer(sampler.most(frames) * 2 * channels)
-        sampler.take { out.putShort(rounded(it)) }
+        repeat(frames) { for (c in 0 until channels) sampler.put(c, from.getFloat().toDouble()); sampler.next() }
+        val out = replaceOutputBuffer(sampler.most(frames) * 4 * channels)
+        sampler.take { out.putFloat(it.toFloat()) }
         out.flip()
         rest = true
     }
@@ -60,8 +58,8 @@ internal class MixerRate(private val target: (song: Int) -> Int) : BaseAudioProc
         val sampler = sampler
         if (rest && sampler != null && super.isEnded()) {
             rest = false
-            val out = replaceOutputBuffer(sampler.most(sampler.taps) * 2 * inputAudioFormat.channelCount)
-            sampler.finish { out.putShort(rounded(it)) }
+            val out = replaceOutputBuffer(sampler.most(sampler.taps) * 4 * inputAudioFormat.channelCount)
+            sampler.finish { out.putFloat(it.toFloat()) }
             out.flip()
         }
         return super.getOutput()
@@ -69,12 +67,6 @@ internal class MixerRate(private val target: (song: Int) -> Int) : BaseAudioProc
     override fun isEnded() = super.isEnded() && !rest
 
     override fun onReset() { sampler = null; rest = false }
-
-    /** Whole values, silence above all, stay as they are. */
-    private fun rounded(value: Double): Short {
-        val whole = floor(value)
-        return (if (whole == value) whole else floor(value + 0.5 + dither.next() / 65536.0)).coerceIn(-32768.0, 32767.0).toInt().toShort()
-    }
 }
 
 /** At which rate songs should reach the system now. */
@@ -96,18 +88,20 @@ internal class SystemRate(context: Context, private val on: () -> Boolean) : (In
 
 /**
  * The rate for a [song] on a phone that mixes at [mixer] and plays on [outputs] (types of [AudioDeviceInfo]). On the
- * speaker always the mixer's. Headphones on a wire may have a better way of their own for high rates, so only lower ones
- * are raised for them. All else, Bluetooth, USB and screens, is left to the system.
+ * speaker and over Bluetooth always the mixer's, which then is the one that the codec was agreed on for. Headphones on a
+ * wire may have a better way of their own for high rates, so only lower ones are raised for them. All else, USB and
+ * screens, is left to the system.
  */
 internal fun mixerRate(song: Int, mixer: Int, outputs: Collection<Int>): Int {
     if (song !in 8_000..384_000 || mixer !in 32_000..192_000 || outputs.isEmpty()) return song
     var a = song; var b = mixer
     while (b != 0) { val r = a % b; a = b; b = r }
     if (mixer / a > 1_000) return song   // an odd rate: its filter would be huge
-    val outside = outputs.filterNot(PHONE::contains)
+    val outside = outputs.filterNot { it in PHONE || it in BLUETOOTH }
     return if (outside.isEmpty() || (song < mixer && outside.all(HEADPHONES::contains))) mixer else song
 }
 
 private val PHONE = setOf(
     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_TELEPHONY)
+private val BLUETOOTH = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER)
 private val HEADPHONES = setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES)

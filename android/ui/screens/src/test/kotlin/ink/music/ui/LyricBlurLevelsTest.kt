@@ -35,7 +35,8 @@ import kotlin.math.abs
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w420dp-h1500dp-xxhdpi")
+// (where the second row begins is only known once the first is laid out: one more frame, which must come)
+@Config(application = WakingApplication::class, sdk = [35], qualifiers = "w420dp-h1500dp-xxhdpi")
 class LyricBlurLevelsTest {
     private val steps = listOf(0, 3, 6, 10, 15, 20, 25, 30, 35, 40, 47, 55, 65, 80, 90, 100, 110, 120)
 

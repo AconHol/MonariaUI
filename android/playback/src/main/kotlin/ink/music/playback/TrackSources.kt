@@ -21,6 +21,7 @@ import ink.music.core.model.*
 import ink.music.data.cloud.TrialWindow
 import ink.music.data.repo.DownloadedAudioLookup
 import ink.music.data.repo.MediaHttp
+import ink.music.data.repo.Unreached
 import ink.music.data.repo.VersionResolver
 import ink.music.data.repo.SettingsStorage
 import ink.music.playback.codec.LosslessExtractors
@@ -30,6 +31,9 @@ import javax.inject.Singleton
 import kotlinx.coroutines.*
 
 internal class SourceFailure(val error: AppError) : IOException()
+
+/** A song kept whole needs no address any more, but the player wants one. */
+private const val KEPT = "https://cache.invalid/"
 
 internal data class ResolvedAudio(
     val uri: String, val quality: Quality, val dataSource: DataSource.Factory,
@@ -48,20 +52,25 @@ internal class TrackResolver @Inject constructor(
     private val lx: ink.music.data.lx.LxSources, val versions: VersionResolver,
     private val downloads: Set<@JvmSuppressWildcards DownloadedAudioLookup>,
 ) {
+    /** All of it is on the phone. */
+    fun near(audio: ResolvedAudio) = audio.file || audio.key?.let(cache::complete) == true
+    /** In bytes, -1 if it is not known. */
+    fun length(audio: ResolvedAudio) = audio.key?.let(cache::length) ?: -1L
+
     suspend fun resolve(track: Track): ResolvedAudio {
         val config = settings.current()
-        return versions.resolve(track, config) attempt@ { version ->
+        suspend fun play(version: SongVersion): ResolvedAudio? {
             val song = version.song
             val script = lx.scripts.value.find { it.id == version.source }
             val media = when {
                 script?.type == SourceType.LX -> {
                     val stream = lx.resolve(song,config.streamQuality,mediaHttp.sourceInfo(song),script.id)
-                        ?: return@attempt null
+                        ?: return null
                     ResolvedAudio(stream.url,stream.quality,OkHttpDataSource.Factory(mediaHttp.open),lxSource = stream.name)
                 }
                 song.platform == Platform.LOCAL -> {
                     val uri = song.ref?.let(android.net.Uri::parse)
-                    if (uri?.scheme != "content" || uri.authority != "media") return@attempt null
+                    if (uri?.scheme != "content" || uri.authority != "media") return null
                     ResolvedAudio(uri.toString(),song.maxQuality,DefaultDataSource.Factory(context))
                 }
                 else -> {
@@ -70,17 +79,22 @@ internal class TrackResolver @Inject constructor(
                     else pluginAudio(song,config)
                 }
             }
-            if (media.trial != null) null else media.copy(version = version)
-        } ?: throw SourceFailure(AppError.NotAvailable(track.unavailable ?: Unavailable.REMOVED))
+            return if (media.trial != null) null else media.copy(version = version)
+        }
+        return try {
+            versions.resolve(track, config) { version ->
+                try { play(version) } catch (error: SourceFailure) { if (error.error == AppError.Offline) throw error else null }
+            }
+        } catch (_: Unreached) { throw SourceFailure(AppError.Offline) }
+            ?: throw SourceFailure(AppError.NotAvailable(track.unavailable ?: Unavailable.REMOVED))
     }
 
     private suspend fun pluginAudio(track: Track, config: AppSettings): ResolvedAudio {
         val access = mediaHttp.access(track)
         val upstream = OkHttpDataSource.Factory(access.client)
-        // (a song kept whole needs no address any more, but the player wants one)
         fun cached(quality: Quality): ResolvedAudio? {
             val key = "stream:${track.id}:${quality.name}"
-            return if (cache.complete(key)) ResolvedAudio("https://cache.invalid/", quality, cache.wrap(upstream, false), key) else null
+            return if (cache.complete(key)) ResolvedAudio(KEPT, quality, cache.kept(), key) else null
         }
 
         var failure: AppError = AppError.NotAvailable(track.unavailable ?: Unavailable.NO_COPYRIGHT)
@@ -113,7 +127,7 @@ internal class TrackResolver @Inject constructor(
 internal class TrackSourceFactory(
     private val resolver: TrackResolver,
     private val scope: CoroutineScope,
-    private val onResolved: (String, ResolvedAudio) -> Unit,
+    private val onResolved: (MediaItem, ResolvedAudio) -> Unit,
 ) : MediaSource.Factory {
     private var drm: DrmSessionManagerProvider? = null
     private var policy: LoadErrorHandlingPolicy? = null
@@ -127,7 +141,7 @@ internal class TrackSourceFactory(
         drm?.let(progressive::setDrmSessionManagerProvider)
         policy?.let(progressive::setLoadErrorHandlingPolicy)
         val child = progressive.createMediaSource(mediaItem.buildUpon().setUri(audio.uri).setCustomCacheKey(audio.key).build())
-        onResolved(mediaItem.mediaId, audio)
+        onResolved(mediaItem, audio)
         val trial = audio.trial ?: return@DeferredTrackSource child
         ClippingMediaSource.Builder(child).setStartPositionMs(trial.start * 1000)
             .setEndPositionMs(trial.end * 1000).build()

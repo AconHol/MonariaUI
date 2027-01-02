@@ -201,5 +201,8 @@ class LyricFormatsTest {
         assertEquals("[00:00.00]作词 : 甲\n[00:01.00]One two\n[00:01.00]一 二\n[00:03.00]第二行\n[00:05.00]Plain\n[00:05.00]平\n", LyricFormats.write(lyrics, false))
         assertEquals("a\nb", LyricFormats.write(Lyrics(listOf(LyricLine(0, 9_000, "a\nb", null)), null, emptyList(), false), true))
         assertEquals("", LyricFormats.write(lyrics.copy(isPureMusic = true), true))
+        // with the song's own offset in the times (what would be before the start is at the start)
+        assertEquals("[00:00.00]作词 : 甲\n[00:00.00]One two\n[00:00.00]一 二\n[00:01.50]第二行\n[00:03.50]Plain\n[00:03.50]平\n", LyricFormats.write(LyricFormats.moved(lyrics, -1_500), false))
+        assertEquals(lyrics.lines.map { l -> l.words?.map { it.startMs + 700 } }, LyricFormats.moved(lyrics, 700).lines.map { l -> l.words?.map { it.startMs } })
     }
 }

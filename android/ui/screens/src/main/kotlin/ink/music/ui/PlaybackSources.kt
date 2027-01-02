@@ -117,7 +117,7 @@ internal fun VersionPage(nav: Nav, route: Route.Versions) {
                 Row(Modifier.fillMaxWidth().rule(ink.palette.fa,dotted = ink.isC).tap { choose(option) }
                     .padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Cover(t.album.coverUrl,44.dp)
+                    Cover(t.cover,44.dp)
                     Column(Modifier.weight(1f)) {
                         val source = sourceLabel(option.source,scripts)
                         val about = listOf(fmt(t.durationMs),qualityName(t.topQuality(scripts.any { it.id == option.source })))

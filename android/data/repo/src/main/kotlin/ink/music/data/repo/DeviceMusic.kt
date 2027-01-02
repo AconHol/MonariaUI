@@ -33,7 +33,7 @@ import kotlinx.coroutines.sync.withLock
 @Singleton
 internal class DeviceMusic @Inject constructor(
     @ApplicationContext private val context: Context, private val settings: SettingsStorage,
-    @BackendScope private val scope: CoroutineScope,
+    @BackendScope private val scope: CoroutineScope, private val lyricIndex: DeviceLyricsDao? = null,
 ) : LocalLibrary {
     private val resolver = context.contentResolver
     private val audio = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
@@ -49,6 +49,8 @@ internal class DeviceMusic @Inject constructor(
     /** The songs the system does not list (see [UnlistedSongs]), as they were found the last time. */
     private val unlisted = UnlistedSongs(context, File(context.filesDir, "local_unlisted.json"))
     private var reading: Job? = null
+    /** For the search in lyrics: how many songs had their lyrics read since the last scan, null when all are. */
+    val lyricsRead = MutableStateFlow<Int?>(0)
     private var observing = false
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val observer = object : ContentObserver(null) {
@@ -69,6 +71,7 @@ internal class DeviceMusic @Inject constructor(
         rows = emptyMap()
         folders.value = emptyList()
         state.value = LocalState.NeedsPermission
+        lyricsRead.value = null
     }
 
     override suspend fun rescan() = withContext(Dispatchers.IO) {
@@ -94,6 +97,7 @@ internal class DeviceMusic @Inject constructor(
                 denied()
             } catch (_: RuntimeException) {
                 // A volume can disappear during a cursor read. Retain the last complete snapshot.
+                if (reading?.isActive != true) lyricsRead.value = null
             } finally {
                 if (state.value is LocalState.Scanning) state.value = previous.ready(minSec, excluded)
             }
@@ -121,17 +125,16 @@ internal class DeviceMusic @Inject constructor(
     private fun readTags(afterMs: Long = 1_500) {
         reading?.cancel()
         fun todo() = rows.values.filter { it.tags == null || index.outdated(it) }
-        if (todo().isEmpty() && !unlisted.possible(lyricTrees.value)) return
+        lyricsRead.value = 0
         reading = scope.launch(Dispatchers.IO) {
             delay(afterMs)
-            if (unlisted.look(lyricTrees.value)) lock.withLock {
+            if (unlisted.possible(lyricTrees.value) && unlisted.look(lyricTrees.value)) lock.withLock {
                 val listed = rows.values.filterNot(unlisted::found)
                 if (state.value is LocalState.Ready) show(listed + unlisted.beside(listed, lyricTrees.value),
                     settings.current().localMinSec, prefs.getStringSet("excluded", null).orEmpty())
             }
             val todo = todo()
-            if (todo.isEmpty()) return@launch
-            try {
+            if (todo.isNotEmpty()) try {
                 for ((i, row) in todo.withIndex()) {
                     ensureActive()
                     index.put(row, tagsOf(row)?.stored() ?: StoredTags())
@@ -139,7 +142,43 @@ internal class DeviceMusic @Inject constructor(
                 }
                 showTags()
             } finally { index.save(rows.values.mapTo(HashSet()) { it.id }) }
+            cacheIo { readLyrics() }
+            lyricsRead.value = null
         }
+    }
+
+    /** The lyrics of the songs that are new, or that have changed with a file of theirs, for [SongsByLyrics]. */
+    private suspend fun readLyrics() {
+        val kept = lyricIndex?.stamps()?.associate { it.song to it.stamp } ?: return
+        val beside = HashMap<String, LyricFolder>()
+        var read = 0
+        for (row in rows.values.toList()) {
+            currentCoroutineContext().ensureActive()
+            val files = beside.getOrPut(row.path) { LyricFolder(row.path) }.of(row)
+            // (the 2 is for what an older system could not simplify)
+            val stamp = "${if (Build.VERSION.SDK_INT >= 29) 2 else 1}|${row.size}:${row.modified}" + files.joinToString("") { "|${it.name}:${it.modified}" }
+            if (kept[-row.id] == stamp) continue
+            lyricIndex.put(DeviceLyrics(-row.id, stamp, LyricWords.plain(lyrics(row, files))))
+            if (++read % 20 == 0) lyricsRead.value = read
+        }
+        kept.keys.filter { it !in rows }.chunked(500).forEach { lyricIndex.delete(it) }
+    }
+
+    private class Beside(val name: String, val modified: Long, val open: () -> InputStream?)
+
+    /** The lyric files of one folder, looked up once for all its songs. */
+    private inner class LyricFolder(path: String) {
+        private fun List<Beside>.byName() = groupBy { it.name.substringBeforeLast('.').lowercase() }
+            .mapValues { (_, files) -> files.sortedBy { AudioRow.lyricKind(it.name) } }
+        private val documents = documents(path).filter { AudioRow.lyricKind(it.name) != null }.map { Beside(it.name, it.modified) { resolver.openInputStream(it.uri) } }.byName()
+        private val plain by lazy { File(path).listFiles { _, name -> AudioRow.lyricKind(name) != null }.orEmpty().map { Beside(it.name, it.lastModified()) { if (it.canRead()) it.inputStream() else null } }.byName() }
+        fun of(row: AudioRow): List<Beside> = documents[row.lyricName] ?: plain[row.lyricName].orEmpty()
+    }
+
+    /** The lines of these songs as they are in the files now. */
+    suspend fun lyricLines(ids: List<Long>): Map<Long, List<String>> = withContext(Dispatchers.IO) {
+        val beside = HashMap<String, LyricFolder>()
+        ids.mapNotNull { rows[it] }.associate { row -> -row.id to LyricWords.linesOf(lyrics(row, beside.getOrPut(row.path) { LyricFolder(row.path) }.of(row))) }
     }
 
     private suspend fun showTags() = lock.withLock {
@@ -241,41 +280,57 @@ internal class DeviceMusic @Inject constructor(
     }
 
     /** The files beside a song that [match] gives a place, in the order of the places. */
-    private fun companionFiles(row: AudioRow, match: (String) -> Int?): List<Uri> {
-        val found = ArrayList<Pair<Int, Uri>>()
+    private fun companionFiles(row: AudioRow, match: (String) -> Int?): List<Uri> =
+        documents(row.path).mapNotNull { file -> match(file.name)?.let { it to file.uri } }.sortedBy { it.first }.map { it.second }
+
+    private class Document(val name: String, val modified: Long, val uri: Uri)
+
+    /** The files of a folder, as far as it was granted. */
+    private fun documents(folder: String): List<Document> {
         for (grant in lyricTrees.value) {
             val tree = Uri.parse(grant)
             val root = DocumentsContract.getTreeDocumentId(tree)
             val volume = root.substringBefore(':')
-            val path = row.path.removePrefix(volumePath(volume)).trim('/')
+            val path = folder.removePrefix(volumePath(volume)).trim('/')
             if (path.split('/').any { it == ".." }) continue
             val parent = "$volume:$path"
             if (parent != root && !parent.startsWith(root.trimEnd('/') + "/") && !root.endsWith(':')) continue
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
-            val names = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val names = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val found = ArrayList<Document>()
             try {
                 resolver.query(children, names, null, null, null)?.use { cursor ->
-                    while (cursor.moveToNext()) match(cursor.getString(1).orEmpty())?.let {
-                        found += it to DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
-                    }
+                    val time = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    while (cursor.moveToNext())
+                        found += Document(cursor.getString(1).orEmpty(), if (time >= 0) cursor.getLong(time) else 0, DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)))
                 }
             } catch (_: Exception) { continue }
-            if (found.isNotEmpty()) break
+            if (found.isNotEmpty()) return found
         }
-        return found.sortedBy { it.first }.map { it.second }
+        return emptyList()
     }
 
     suspend fun lyrics(id: Long): Lyrics = withContext(Dispatchers.IO) {
         val row = find(id) ?: return@withContext parseLrc("")
-        fun text(stream: InputStream?) = stream?.use { it.limited(LYRIC_BYTES) }?.let(::lyricText)
-        val beside = companionFiles(row, row::lyricMatch).mapNotNull { uri -> runCatching { text(resolver.openInputStream(uri)) }.getOrNull() }
+        lyrics(row, companionFiles(row, row::lyricMatch).map { uri -> Beside("", 0) { resolver.openInputStream(uri) } }
             // (before Android 13 they can be read without a folder being granted)
-            .ifEmpty { row.lyricNames().map { File(row.path, it) }.mapNotNull { file -> runCatching { if (file.canRead()) text(file.inputStream()) else null }.getOrNull() } }
+            .ifEmpty { row.lyricNames().map { File(row.path, it) }.map { file -> Beside("", 0) { if (file.canRead()) file.inputStream() else null } } })
+    }
+
+    private fun lyrics(row: AudioRow, files: List<Beside>): Lyrics {
+        val beside = files.mapNotNull { file -> runCatching { file.open()?.use { it.limited(LYRIC_BYTES) }?.let(::lyricText) }.getOrNull() }
         val best = bestLyrics(tagsOf(row)?.lyrics.orEmpty() + beside, row.length) ?: parseLrc("")
         val info = row.info()
         val credits = listOf("作词" to info.lyricist, "作曲" to info.composer, "编曲" to info.arranger).mapNotNull { (what, who) -> who?.let { "$what：$it" } }
-        if (best.credits.isEmpty()) best.copy(credits = credits) else best
+        return if (best.credits.isEmpty()) best.copy(credits = credits) else best
     }
+
+    /** The name of a file the user picked, and its text. */
+    suspend fun lyricFile(uri: String): Pair<String,String>? = withContext(Dispatchers.IO) { runCatching {
+        val from = Uri.parse(uri)
+        val name = resolver.query(from, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        resolver.openInputStream(from)?.use { it.limited(LYRIC_BYTES) }?.let(::lyricText)?.let { (name ?: from.lastPathSegment.orEmpty()) to it }
+    }.getOrNull() }
 
     override suspend fun artwork(trackId: Long, sizePx: Int): ByteArray? = withContext(Dispatchers.IO) {
         if (trackId in bare) return@withContext null

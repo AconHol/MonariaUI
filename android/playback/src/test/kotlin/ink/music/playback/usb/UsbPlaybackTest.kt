@@ -7,6 +7,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import ink.music.playback.FineSink
 import ink.music.playback.usb.qiny.HardwareVolumeRange
 import ink.music.playback.usb.qiny.UsbAudioOutputFormat
 import java.io.ByteArrayOutputStream
@@ -73,13 +74,12 @@ class UsbPlaybackTest {
     private val events = ArrayList<UsbOutput.Event>()
     private val usb = UsbOutput({ _, event -> events += event }) { clock }.apply { level = 0.5f }
     private val context = RuntimeEnvironment.getApplication()
-    private fun own(float: Boolean) = DefaultAudioSink.Builder(context).setEnableFloatOutput(float).setAudioOutputProvider(usb).build()
     private val shared = Shared(DefaultAudioSink.Builder(context).build())
     private class Shared(sink: AudioSink) : androidx.media3.exoplayer.audio.ForwardingAudioSink(sink) {
         var used = false
         override fun configure(audioSinkConfig: AudioSinkConfig) { used = true; super.configure(audioSinkConfig) }
     }
-    private val sink = RoutedAudioSink(shared, own(true), own(false), usb)
+    private val sink = RoutedAudioSink(shared, FineSink(context, usb), usb)
 
     private fun format(encoding: Int, rate: Int, channels: Int = 2) =
         Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding).setSampleRate(rate).setChannelCount(channels).build()

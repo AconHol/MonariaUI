@@ -151,7 +151,7 @@ private fun NowPlayingPanel(nav: Nav, panel: PanelWidth) {
     val st by b.playback.state.collectAsStateWithLifecycle()
     val t = st.current ?: return
     val ly = rememberLyrics(t)
-    val posS = rememberPosition(st)
+    val posS = rememberLyricPosition(st)
     val idx by remember(ly) { derivedStateOf { ly?.indexAt(posS.value) ?: 0 } }
     BoxWithConstraints(Modifier.width(panel.live).fillMaxHeight().pane()) {
     val high = maxHeight
@@ -177,10 +177,10 @@ private fun NowPlayingPanel(nav: Nav, panel: PanelWidth) {
         }.padding(top = maxOf(10.dp, halo - padTop), bottom = maxOf(10.dp, halo)) else Modifier)) {
           // exactly the cover's height: the grains centre on this box (the column's whole height put them far below)
           BoxWithConstraints(Modifier.fillMaxWidth().scaledHeight(cs, start = win != WindowKind.Tablet, grown), contentAlignment = if (win == WindowKind.Tablet) Alignment.Center else Alignment.CenterStart) {
-            if (dust) PlayerCoverDust(t.album.coverUrl, cs, st.isPlaying, start = win != WindowKind.Tablet, framed = false)
+            if (dust) PlayerCoverDust(t.cover, cs, st.isPlaying, start = win != WindowKind.Tablet, framed = false)
             if (ink.isA) PlayerCoverA(t, cs, borderless, Modifier.tap { nav.go(Route.Player) }, framed = false, playing = st.isPlaying, fallSpace = 10.dp)
             else Box(Modifier.tap { nav.go(Route.Player) }.then(if (ink.isC) Modifier.border(2.dp, p.fg) else Modifier)) {
-                Refresh(rememberArtTrack(t, cs), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, cs, saveable = true, playing = true) }
+                Refresh(rememberArtTrack(t, cs), picture = true, contentKey = { it.id }) { t -> Cover(t.cover, cs, saveable = true, playing = true) }
             }
           }
         }
@@ -220,7 +220,7 @@ private fun NowPlayingPanel(nav: Nav, panel: PanelWidth) {
                 Txt(tx("接下来"), 12.sp, weight = FontWeight.SemiBold, color = p.mu, modifier = Modifier.height(30.dp).padding(top = 6.dp))
                 next.forEach { (i, q) ->
                     Row(Modifier.fillMaxWidth().height(rowH).tap { b.playback.skipTo(i) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Cover(q.album.coverUrl, 38.dp)
+                        Cover(q.cover, 38.dp)
                         Column(Modifier.weight(1f)) {
                             Txt(q.name, 13.sp, maxLines = 1)
                             Txt(q.artistText, 11.sp, color = p.mu, maxLines = 1)
@@ -290,7 +290,7 @@ internal fun WidePlayerA(nav: Nav, lyricsFocus: Boolean, landscape: Boolean? = n
                     val halo = coverHalo(cap)
                     val cs = minOf(maxWidth - maxOf(60.dp, halo * 2), maxHeight - maxOf(12.dp, halo * 2), cap)
                     // Keep the particles away from the controls and the adjacent lyrics pane.
-                    PlayerCoverDust(t.album.coverUrl, cs, st.isPlaying, Modifier.drawWithContent {
+                    PlayerCoverDust(t.cover, cs, st.isPlaying, Modifier.drawWithContent {
                         clipRect { this@drawWithContent.drawContent() }
                     })
                     PlayerCoverA(t, cs, coverBorderless(), Modifier.tap { if (!lyricsFocus) nav.go(Route.Lyrics) }, playing = st.isPlaying, fallSpace = (maxHeight - cs) / 2)
@@ -350,7 +350,7 @@ private fun LandscapePlayerA(nav: Nav, lyricsFocus: Boolean, tablet: Boolean = f
                     val cs = if (tablet) minOf(maxWidth - maxOf(60.dp, halo * 2), maxHeight - maxOf(12.dp, halo * 2), 280.dp)
                         else minOf(maxWidth, maxHeight) - maxOf(if (borderless) 52.dp else 60.dp, halo * 2)
                     if (cs > 0.dp) {
-                        PlayerCoverDust(t.album.coverUrl, cs, st.isPlaying)
+                        PlayerCoverDust(t.cover, cs, st.isPlaying)
                         PlayerCoverA(t, cs, borderless, Modifier.tap(toLyrics), playing = st.isPlaying,
                             fallSpace = (maxHeight - cs) / 2)
                     }
@@ -451,8 +451,8 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
     val liked by b.user.likedIds.collectAsStateWithLifecycle()
     val t = st.current ?: return
     val ly = rememberLyrics(t)
-    val posS = rememberPosition(st)
-    val idx by remember(ly) { derivedStateOf { ly?.indexAt(posS.value) ?: 0 } }
+    val posS = rememberPosition(st); val lyS = rememberLyricPosition(st, posS)
+    val idx by remember(ly) { derivedStateOf { ly?.indexAt(lyS.value) ?: 0 } }
     val tab = win == WindowKind.Tablet
     val portrait = win == WindowKind.Phone
     val term = InkFonts.term
@@ -474,12 +474,12 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
             // The narrow tablet stacks this pane over the queue. Fit the cover after reserving room for metadata.
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 val w = minOf(maxWidth, maxHeight, 220.dp)
-                if (w > 0.dp) Box(Modifier.border(1.5.dp, p.fg)) { Cover(t.album.coverUrl, w, saveable = true, playing = true) }
+                if (w > 0.dp) Box(Modifier.border(1.5.dp, p.fg)) { Cover(t.cover, w, saveable = true, playing = true) }
             }
             Spacer(Modifier.height(8.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!tab) Box(Modifier.border(1.5.dp, p.fg)) { Cover(t.album.coverUrl, if (portrait) 72.dp else 84.dp, saveable = !portrait, playing = true) }
+            if (!tab) Box(Modifier.border(1.5.dp, p.fg)) { Cover(t.cover, if (portrait) 72.dp else 84.dp, saveable = !portrait, playing = true) }
             Column(Modifier.weight(1f)) {
                 Txt(t.name, if (tab) 18.sp else 14.sp, weight = FontWeight.Bold, maxLines = 2); ArtistAlbumLine(t, 11.5.sp, p.mu, album = false); Txt(t.album.name, 11.5.sp, color = p.mu, modifier = Modifier.tap { if (t.album.id > 0) nav.go(Route.Album(t.album.id, t.album.name)) })
                 if (portrait) {
@@ -507,14 +507,14 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
     val trOn = showTranslation()
     @Composable fun fullLyrics() {
         val size = when { tab && lyricsFocus -> 22.sp; tab -> 18.sp; lyricsFocus -> 17.sp; else -> 14.sp }
-        LyricColumn(ly, idx, anchor = .45f, centered = true, durationMs = 320, modifier = Modifier.fillMaxSize(), pos = posS) { i, line, d ->
-            Row(Modifier.fingerOnly().tap { b.playback.seekTo(line.startMs) }.padding(vertical = (size.value * .45f).dp), verticalAlignment = Alignment.Top) {
+        LyricColumn(ly, idx, anchor = .45f, centered = true, durationMs = 320, modifier = Modifier.fillMaxSize(), pos = lyS) { i, line, d ->
+            Row(Modifier.fingerOnly().tap { b.seekTo(line) }.padding(vertical = (size.value * .45f).dp), verticalAlignment = Alignment.Top) {
                 // the current line comes and goes with the LCD's lag (it used to switch at once)
                 Refresh(d == 0, Modifier.weight(1f)) { cur -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Txt(if (cur) ">" else (i + 1).toString().padStart(2, '0'), 15.sp, family = term, color = if (cur) p.fg else p.mu, modifier = Modifier.width(28.dp))
                 if (cur) {
                     // sung characters in reverse video, the cursor block right after them
-                    val n = (rememberLineProgress(posS, line, line.text.length) * line.text.length).toInt()
+                    val n = (rememberLineProgress(lyS, line, line.text.length) * line.text.length).toInt()
                     // sung characters in reverse video, line after line: a long lyric wraps instead of being cut
                     PixelText(line.text, size, p.fg, Modifier.weight(1f).graphicsLayer(), maxLines = 3, cell = ink.cell,
                         progress = if (line.text.isEmpty()) 0f else n / line.text.length.toFloat(), sungColor = p.bg, sungBlock = p.fg)
@@ -533,7 +533,7 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 // the flying mini-player cover lands here (CoverFlight); the real one shows once it has landed
                 Box(Modifier.border(1.5.dp, p.fg).padding(3.dp).border(1.dp, p.fg)) {
-                    Box(Modifier.onGloballyPositioned { if (CoverFlight.active) CoverFlight.to = it.boundsInWindow() }.graphicsLayer { alpha = if (CoverFlight.active) 0f else 1f }) { Cover(t.album.coverUrl, side, saveable = true, playing = true) }
+                    Box(Modifier.onGloballyPositioned { if (CoverFlight.active) CoverFlight.to = it.boundsInWindow() }.graphicsLayer { alpha = if (CoverFlight.active) 0f else 1f }) { Cover(t.cover, side, saveable = true, playing = true) }
                 }
                 Spacer(Modifier.height(10.dp))
                 Txt(t.name, 17.sp, weight = FontWeight.Bold, maxLines = 1, modifier = Modifier.lyricScroll())
@@ -549,10 +549,10 @@ internal fun TuiPlayer(nav: Nav, lyricsFocus: Boolean) {
     }
     @Composable fun previewLines() = Column(Modifier.fillMaxWidth().tap { nav.go(Route.Lyrics) }) {
         val lines = ly?.lines.orEmpty()
-        ly?.countInStep(posS.value)?.let { Txt(countInText(it), 14.sp, modifier = Modifier.padding(vertical = 8.dp)); return@Column }
+        ly?.countInStep(lyS.value)?.let { Txt(countInText(it), 14.sp, modifier = Modifier.padding(vertical = 8.dp)); return@Column }
         lines.getOrNull(idx - 1)?.let { Txt(it.text, 12.sp, color = p.mu2, modifier = Modifier.lyricScroll()) } ?: Spacer(Modifier.height(16.dp))
         lines.getOrNull(idx)?.let { line ->
-            val n = (rememberLineProgress(posS, line, line.text.length) * line.text.length).toInt()
+            val n = (rememberLineProgress(lyS, line, line.text.length) * line.text.length).toInt()
             Row(Modifier.graphicsLayer().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
                 Txt("> ", 14.sp, family = term)
                 PixelText(line.text, 14.sp, p.fg, Modifier.weight(1f), maxLines = 2, cell = ink.cell,

@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "description": "Libraries of the MusicFree plugin environment that have no single-file build of their own",
+  "dependencies": { "buffer": "6.0.3", "cheerio": "1.0.0-rc.12", "webdav": "5.12.1" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

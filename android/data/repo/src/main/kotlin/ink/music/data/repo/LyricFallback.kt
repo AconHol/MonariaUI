@@ -9,12 +9,18 @@ import java.text.Normalizer
 import javax.inject.Inject
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun Lyrics.found() = isPureMusic || lines.any {
     it.text.trim().lowercase() !in setOf("", "暂无歌词", "无歌词", "no lyrics", "no lyrics available")
 }
+
+internal fun Lyrics.timed() = isPureMusic || lines.any { it.startMs > 0 }
 
 internal fun plainOrLrc(text: String, ms: Long, translation: String? = null): Lyrics {
     val parsed = parseLrc(text,translation)
@@ -50,9 +56,28 @@ internal interface LyricChannels {
     suspend fun catalog(song: Track): Lyrics?
     suspend fun lx(song: Track): Lyrics?
     suspend fun external(song: Track): Lyrics?
+    /** What each channel in [sources] finds for [query] (null: the song's own name and artist) as it answers, null for one that does not. */
+    fun find(song: Track, query: String?, sources: List<LyricSource>): Flow<List<LyricOption>?> = emptyFlow()
+    suspend fun read(option: LyricOption): Lyrics? = option.lyrics
 }
 
-private suspend fun <T> attempt(block: suspend () -> T?): T? = try {
+/** The same song first, those of the same length before others; what only has the name after them, then the rest as they were found. */
+internal fun Track.inOrder(found: List<List<LyricOption>>): List<LyricOption> {
+    val title = normalized(name)
+    fun LyricOption.rank() = when {
+        matchesLyrics(song.name, song.artists.map(ArtistRef::name), song.durationMs) -> 0
+        normalized(song.name) != title -> 3
+        durationMs > 0 && abs(durationMs - song.durationMs) <= 3000 -> 1
+        else -> 2
+    }
+    fun List<LyricOption>.ranked() = map { it to it.rank() }.sortedWith(compareBy({ it.second }, { (option, rank) ->
+        // (those without times are of little use)
+        (if (rank < 2) abs(durationMs - option.song.durationMs) else 0) + if (option.lyrics?.timed() == false) 100_000 else 0
+    }))
+    return found.flatMap { it.distinctBy(LyricOption::id).ranked().take(12) }.map { it.first }.ranked().map { it.first }
+}
+
+internal suspend fun <T> attempt(block: suspend () -> T?): T? = try {
     withTimeoutOrNull(15_000) { block() }
 } catch (e: CancellationException) { throw e }
 catch (_: Exception) { null }
@@ -111,4 +136,26 @@ internal class LiveLyricChannels @Inject constructor(
     }
 
     override suspend fun external(song: Track) = lrclib.lookup(song)
+
+    private fun plugin(id: String) = PluginCatalog(index,id,{ key -> sources.scripts.value.find { it.id == key } }, sources::invoke)
+
+    override fun find(song: Track, query: String?, sources: List<LyricSource>): Flow<List<LyricOption>?> = channelFlow {
+        val words = query ?: song.query()
+        fun ask(block: suspend () -> List<LyricOption>) { launch { send(attempt(block)) } }
+        for (source in sources) {
+            when (source) {
+                LyricSource.PLATFORM -> Unit // the file's own lyrics are what 自动选择 takes
+                LyricSource.PLUGIN -> this@LiveLyricChannels.sources.installed()
+                    .filter { it.available && it.type == SourceType.MUSICFREE && "search" in it.methods && "getLyric" in it.methods }
+                    .forEach { script -> ask { plugin(script.id).searchLyrics(words).map { LyricOption(script.id,it) } } }
+                // (these find lyrics for a song, not for words)
+                LyricSource.LX -> if (query == null) launch {
+                    attempt { resolve(song,listOf(source)) { true } }?.let { send(listOf(LyricOption(it.channel,song,it.value))) }
+                }
+                LyricSource.LRCLIB -> ask { lrclib.find(words) }
+            }
+        }
+    }
+
+    override suspend fun read(option: LyricOption): Lyrics? = option.lyrics ?: plugin(option.source).lyrics(option.song.id)
 }

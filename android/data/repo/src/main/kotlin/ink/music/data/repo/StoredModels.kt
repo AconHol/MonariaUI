@@ -102,6 +102,8 @@ internal data class StoredLine(val start: Long, val duration: Long, val text: St
 @Serializable
 internal data class StoredLyrics(
     val lines: List<StoredLine>, val translation: List<StoredLine>?, val credits: List<String>, val pure: Boolean, val channel: String? = null,
+    /** Whose they are, to find the song by them. */
+    val song: StoredTrack? = null,
 ) {
     constructor(value: Lyrics) : this(value.lines.map(::StoredLine), value.translation?.map(::StoredLine),
         value.credits, value.isPureMusic)

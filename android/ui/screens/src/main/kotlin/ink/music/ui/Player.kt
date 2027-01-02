@@ -79,11 +79,16 @@ fun rememberLyrics(track: Track?): Lyrics? {
     val trackId = track?.id
     val b = LocalBackend.current
     val order = b.settings.settings.collectAsStateWithLifecycle().value.enabledLyricSources
-    val r by load(trackId, order, memo = "lyrics", cached = { trackId?.let { lyrics.cachedLyrics(it)?.value } }, entrance = false) {
+    val choice = lyricTuning(trackId)?.choice?.id
+    val r by load(trackId, order, choice, memo = "lyrics", cached = { trackId?.let { lyrics.cachedLyrics(it)?.value } }, entrance = false) {
         track?.let { lyrics.lyrics(it) } ?: Outcome.Failure(AppError.Unknown("no track"))
     }
     // null only while loading; a failure becomes empty lyrics so the page can say there are none
-    return when (val x = r) { null -> null; is Outcome.Success -> x.value; is Outcome.Failure -> LYRICS_FAILED }
+    val ly = when (val x = r) { null -> null; is Outcome.Success -> x.value; is Outcome.Failure -> LYRICS_FAILED }
+    // (other lyrics for the same song, 切换歌词: the ones before stay until they are here)
+    val before = remember(trackId) { arrayOfNulls<Lyrics>(1) }
+    if (ly != null) before[0] = ly
+    return ly ?: before[0]
 }
 
 val NO_LYRICS = Lyrics(emptyList(), null, emptyList(), false)
@@ -125,7 +130,7 @@ fun Lyrics.countInStep(ms: Long): Int? = restAt(ms)?.step(ms)
 @Composable
 fun rememberIntroStep(st: PlaybackState): Int? {
     val ly = rememberLyrics(st.current) ?: return null
-    val posS = rememberPosition(st)
+    val posS = rememberLyricPosition(st)
     val step by remember(ly) { derivedStateOf { ly.countInStep(posS.value) } }
     return step
 }
@@ -210,7 +215,7 @@ fun LyricLine.progress(ms: Long): Float {
 @Composable
 fun currentLine(st: PlaybackState): LyricLine? {
     val ly = rememberLyrics(st.current) ?: return null
-    val posS = rememberPosition(st)
+    val posS = rememberLyricPosition(st)
     val intro by remember(ly) { derivedStateOf { ly.resting(posS.value) } }
     val i by remember(ly) { derivedStateOf { ly.indexAt(posS.value) } }
     if (intro) return null
@@ -288,7 +293,7 @@ internal fun Modifier.followSung(line: LyricLine, pos: State<Long>): Modifier {
 fun currentTranslation(st: PlaybackState): String? {
     if (!showTranslation()) return null
     val ly = rememberLyrics(st.current) ?: return null
-    val posS = rememberPosition(st)
+    val posS = rememberLyricPosition(st)
     val i by remember(ly) { derivedStateOf { ly.indexAt(posS.value) } }
     // during the intro (or an interlude) only the count-in shows: no translation of a line nobody is singing
     val intro by remember(ly) { derivedStateOf { ly.resting(posS.value) } }
@@ -357,7 +362,7 @@ internal fun PlayerCoverA(
 ) {
     if (size <= 0.dp) return
     val s by LocalBackend.current.settings.settings.collectAsStateWithLifecycle()
-    val url = t.album.coverUrl
+    val url = t.cover
     val save = Modifier.coverLongPress(url)
     val crumble = s.crumbleCovers(borderless)
     if (borderless && s.coverDustErosion) {
@@ -367,8 +372,8 @@ internal fun PlayerCoverA(
             look = s.borderlessLook(), sand = s.coverSand3d)
     } else if (borderless) {
         // the framed cover's ink transition round the borderless picture: each cover is its own, keyed by its picture
-        Refresh(rememberArtTrack(t, size, ArtKind.COVER), modifier, picture = true, contentKey = { it.album.coverUrl ?: it.id }) { tr ->
-            BorderlessPlayerCover(tr.album.coverUrl, size, playing, s.coverDust, s.coverDustLevel, save, fallSpace = fallSpace,
+        Refresh(rememberArtTrack(t, size, ArtKind.COVER), modifier, picture = true, contentKey = { it.cover ?: it.id }) { tr ->
+            BorderlessPlayerCover(tr.cover, size, playing, s.coverDust, s.coverDustLevel, save, fallSpace = fallSpace,
                 look = s.borderlessLook(), ownChange = false)
         }
     } else {
@@ -376,7 +381,7 @@ internal fun PlayerCoverA(
         Box(if (framed) modifier.border(1.dp, p.fg).padding(4.dp) else modifier) {
             if (crumble) BorderlessPlayerCover(url, size, playing, particles = false, strength = 0f, modifier = save,
                 fallSpace = fallSpace, hard = true, sand = s.coverSand3d)
-            else Refresh(rememberArtTrack(t, size), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, size, saveable = true, playing = true) }
+            else Refresh(rememberArtTrack(t, size), picture = true, contentKey = { it.id }) { t -> Cover(t.cover, size, saveable = true, playing = true) }
         }
     }
 }
@@ -399,10 +404,10 @@ fun PlayerPage(nav: Nav) {
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             val cs = minOf(maxWidth - 80.dp, maxHeight - 16.dp, 300.dp)
-            PlayerCoverDust(t.album.coverUrl, cs, st.isPlaying)
+            PlayerCoverDust(t.cover, cs, st.isPlaying)
             if (ink.isA) PlayerCoverA(t, cs, coverBorderless(), Modifier.tap { nav.go(Route.Lyrics) }, playing = st.isPlaying, fallSpace = (maxHeight - cs) / 2)
             else Box(Modifier.tap { nav.go(Route.Lyrics) }.drawBehind { inkShadow(ink, Offset(7.dp.toPx(), 7.dp.toPx()), size) }.border(2.dp, p.fg)) {
-                Refresh(rememberArtTrack(t, cs), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, cs, saveable = true, playing = true) }
+                Refresh(rememberArtTrack(t, cs), picture = true, contentKey = { it.id }) { t -> Cover(t.cover, cs, saveable = true, playing = true) }
             }
         }
         Row(Modifier.padding(start = 26.dp, end = 22.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -423,7 +428,7 @@ fun PlayerPage(nav: Nav) {
         val cur = currentLine(st)
         val curTr = currentTranslation(st)
         val introStep = rememberIntroStep(st)
-        val posS = rememberPosition(st)
+        val posS = rememberLyricPosition(st)
         Box(Modifier.fillMaxWidth().height(70.dp).padding(top = 8.dp).tap { nav.go(Route.Lyrics) }, contentAlignment = Alignment.TopCenter) {
             // the count-in and the line that follows it change the screen's way (the dots light in place); the dots
             // bigger here too, and centred in the lyric's box (they sat at its top edge, small)
@@ -558,8 +563,8 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
     val st by b.playback.state.collectAsStateWithLifecycle()
     val t = st.current ?: return
     val ly = rememberLyrics(t)
-    val posS = rememberPosition(st)
-    val idx by remember(ly) { derivedStateOf { ly?.indexAt(posS.value) ?: 0 } }
+    val posS = rememberPosition(st); val lyS = rememberLyricPosition(st, posS)
+    val idx by remember(ly) { derivedStateOf { ly?.indexAt(lyS.value) ?: 0 } }
     if (glEffects) LaunchedEffect(Unit) { warmGl(DITHER) }
     if (runtimeShaders && !ink.instant && ly?.lines?.isNotEmpty() == true) {
         val effects = rememberLyricDither(p.fg, p.mu)
@@ -578,7 +583,7 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
     Column(Modifier.fillMaxSize()) {
         if (!wide) Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(38.dp).tap { nav.back() }, contentAlignment = Alignment.Center) { Icon(Ic.chevD) }
-            Cover(t.album.coverUrl, 44.dp, playing = true)
+            Cover(t.cover, 44.dp, playing = true)
             Column(Modifier.weight(1f)) { Txt(t.name, 15.sp, weight = FontWeight.SemiBold, family = InkFonts.serif, modifier = Modifier.lyricScroll()); ArtistAlbumLine(t, 11.sp, p.mu, album = false); BufferingNote(st) }
             // translation on/off, only when this song has one
             if (ly?.translation?.any { it.text.isNotBlank() } == true) {
@@ -593,14 +598,14 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
         val trOn = showTranslation()
         // [strip]: the phone-landscape player's lyric band, a few lines between the title and the controls
         LyricColumn(ly, idx, anchor = if (strip) .36f else .26f, modifier = Modifier.weight(1f), lineGap = if (strip) 10.dp else 18.dp,
-            onBlankTap = onBlank ?: { nav.toPlayer() }, pos = posS) { i, line, d ->
+            onBlankTap = onBlank ?: { nav.toPlayer() }, pos = lyS) { i, line, d ->
             val size = if (strip) 21.sp else if (wide) 30.sp else 23.sp
             // balanced wrapping: a line just too long for the width broke with its last character alone on the next
             // line ("…对面的屋 / 顶"); now both lines are about as long
             val style = ts(size, FontWeight.Bold, InkFonts.serif).copy(lineHeight = size * 1.36f, lineBreak = androidx.compose.ui.text.style.LineBreak.Heading)
             // one blur modifier for both branches, so a line keeps its animation when it becomes (or stops being) current
             // a long press shares from this line (歌词分享)
-            val m = Modifier.padding(start = if (strip) 2.dp else 26.dp, end = 26.dp).fingerOnly().tapHold({ b.playback.seekTo(line.startMs) }, { nav.lyricShare = LyricShareReq(t, i) })
+            val m = Modifier.padding(start = if (strip) 2.dp else 26.dp, end = 26.dp).fingerOnly().tapHold({ b.seekTo(line) }, { nav.lyricShare = LyricShareReq(t, i) })
             // emphasis eases in and out with the glide (it used to switch at once): e 1 = the current line's colours
             val e by androidx.compose.animation.core.animateFloatAsState(if (d == 0) 1f else 0f,
                 if (ink.instant) androidx.compose.animation.core.snap() else tween(600, easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "emph")
@@ -612,9 +617,9 @@ internal fun LyricsA(nav: Nav, wide: Boolean = false, strip: Boolean = false, on
             val unsung = lerpColor(base, p.mu, e); val sung = lerpColor(base, p.fg, e)
             val words = !line.words.isNullOrEmpty() && LyricPrefs.wordByWord
             val n = line.text.length.coerceAtLeast(1)
-            val prog = remember(posS, line, d, words) { derivedStateOf {
+            val prog = remember(lyS, line, d, words) { derivedStateOf {
                 when { d < 0 -> 1f; d > 0 -> 0f; !words -> 1f
-                    else -> (line.progress(posS.value) * n * 16).toInt() / (n * 16f) }
+                    else -> (line.progress(lyS.value) * n * 16).toInt() / (n * 16f) }
             } }
             var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
             // (the line and its translation in one layer: they go in and out of focus together)
@@ -748,12 +753,12 @@ fun LyricColumn(ly: Lyrics?, idx: Int, anchor: Float, modifier: Modifier = Modif
         }
         ScreenVisibility(browsing, Modifier.offset(y = top - 14.dp), fadeOnly = true) { ly.lines.getOrNull(aimed)?.let { l ->
             Row(Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Txt(fmt(l.startMs), 10.sp, color = p.mu, family = if (ink.isA) InkFonts.serif else InkFonts.pixel)
+                Txt(fmt(b.timeOf(l)), 10.sp, color = p.mu, family = if (ink.isA) InkFonts.serif else InkFonts.pixel)
                 Canvas(Modifier.weight(1f).height(1.dp).padding(horizontal = 6.dp)) {
                     var x = 0f; while (x < size.width) { drawRect(p.mu, Offset(x, 0f), Size(3.dp.toPx(), size.height)); x += 6.dp.toPx() }
                 }
                 Box(Modifier.size(28.dp).border(1.dp, p.fg).background(p.bg).tap {
-                    b.playback.seekTo(l.startMs); browsing = false
+                    b.seekTo(l); browsing = false
                 }, contentAlignment = Alignment.Center) {
                     Icon(Ic.play, size = 14.dp, style = IcStyle.Fill)
                 }
@@ -1120,7 +1125,7 @@ internal fun LyricsD(nav: Nav) {
     val st by b.playback.state.collectAsStateWithLifecycle()
     val t = st.current ?: return
     val ly = rememberLyrics(t)
-    val posS = rememberPosition(st)
+    val posS = rememberLyricPosition(st)
     val idx by remember(ly) { derivedStateOf { ly?.indexAt(posS.value) ?: 0 } }
     val trOn = showTranslation()
     Column(Modifier.fillMaxSize()) {
@@ -1130,7 +1135,7 @@ internal fun LyricsD(nav: Nav) {
             // small dotted glyphs were tiring to read line after line (the dot field behind still says "dot matrix")
             val wide = LocalWindow.current != WindowKind.Phone
             val size = if (d == 0) (if (wide) 28.sp else 22.sp) else (if (wide) 20.sp else 16.sp)
-            val m = Modifier.padding(horizontal = 26.dp).fillMaxWidth().fingerOnly().tap { b.playback.seekTo(line.startMs) }
+            val m = Modifier.padding(horizontal = 26.dp).fillMaxWidth().fingerOnly().tap { b.seekTo(line) }
             // becoming (or leaving) the current line steps over in the panel's own way instead of switching at once
             Refresh(d == 0, Modifier.fillMaxWidth()) { cur ->
                 val sz = if (cur) (if (wide) 28.sp else 22.sp) else (if (wide) 20.sp else 16.sp)
@@ -1410,7 +1415,7 @@ private fun PastQueues(onBack: (() -> Unit)?, onClose: () -> Unit, onPicked: () 
                     val forget = { if (!r.leaving) b.playback.forget(q.id) }
                     Row(Modifier.fillMaxWidth().height(58.dp).rule(p.fa, dotted = ink.isC).tapRemove(forget) { if (!r.leaving) { b.playback.resume(q.id); onPicked() } },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Cover(q.track.album.coverUrl, 40.dp)
+                        Cover(q.track.cover, 40.dp)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Txt(q.context.title.ifBlank { tx("播放队列") }, 13.5.sp, weight = FontWeight.Medium)
                             Txt(txf("%d 首", q.count) + " · " + txf("听到 %s", q.track.name), 11.sp, color = p.mu)
@@ -1598,5 +1603,5 @@ fun PlayModeSheet(onClose: () -> Unit) {
 
 fun playModeIcon(st: PlaybackState): String = if (st.heartOn()) Ic.heartBeat else when (st.repeat) { RepeatMode.ALL -> Ic.loop; RepeatMode.ONE -> Ic.one; RepeatMode.SHUFFLE -> Ic.shuf }
 /** Two-character mode names, for keys with little room. */
-fun playModeShort(st: PlaybackState): String = when (st.playMode()) { PlayMode.LOOP -> tx("列表"); PlayMode.ONE -> tx("单曲"); PlayMode.SHUFFLE -> tx("随机"); PlayMode.HEART -> tx("心动") }
+fun playModeShort(st: PlaybackState): String = when (st.playMode()) { PlayMode.LOOP -> tx("列表"); PlayMode.ONE -> if (Lang.en) "One" else "单曲"; PlayMode.SHUFFLE -> tx("随机"); PlayMode.HEART -> tx("心动") }
 fun playModeName(st: PlaybackState): String = if (st.heartOn()) tx("心动模式") else when (st.repeat) { RepeatMode.ALL -> tx("列表循环"); RepeatMode.ONE -> tx("单曲循环"); RepeatMode.SHUFFLE -> tx("随机播放") }

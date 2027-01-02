@@ -40,7 +40,11 @@ interface AudioSources {
     val activeId: StateFlow<String?>
     /** uri 是系统文件选择器给的 content uri。导入后自动启用（如果之前没有启用的脚本）。 */
     suspend fun importFile(uri: String): Outcome<LxScript>
+    /** url 可以是脚本，也可以是 MusicFree 的插件订阅（plugins.json）：逐个导入，已有的改为更新，返回其中第一个。 */
     suspend fun importUrl(url: String): Outcome<LxScript>
+    /** 用户给插件填写的内容（LxScript.variables 的 key → 值）。只存在本机，不进备份和日志。 */
+    fun variables(id: String): Map<String, String> = emptyMap()
+    suspend fun setVariables(id: String, values: Map<String, String>) {}
     /** 仅选择 LX 播放源。MusicFree 曲库通过 AppSettings.localSourceId 选择。 */
     suspend fun setActive(id: String?)
     suspend fun setEnabled(id: String, enabled: Boolean)
@@ -71,8 +75,8 @@ interface UserRepository {
     suspend fun cachedSubscribedPlaylists(): Cached<List<PlaylistSummary>>? = null
     /** 最近播放：本机记录和账号记录合并，按时间倒序。 */
     fun recentTracks(): Flow<List<Track>>
-    /** 从最近播放里移除一首，或清空。只改本机的记录：平台上的不动，之后也不再合并回来，再次播放时重新出现。 */
-    suspend fun removeRecent(trackId: Long)
+    /** 从最近播放里移除（可以一次多首），或清空。只改本机的记录：平台上的不动，之后也不再合并回来，再次播放时重新出现。 */
+    suspend fun removeRecent(vararg trackIds: Long)
     suspend fun clearRecent()
 }
 
@@ -112,7 +116,11 @@ interface PlaylistRepository {
     suspend fun rename(playlistId: Long, name: String): Outcome<Unit> = Outcome.Failure(AppError.Unknown("not implemented"))
     /** v16：删除当前账号创建的普通歌单，不可删除“我喜欢的音乐”或收藏的歌单。 */
     suspend fun delete(playlistId: Long): Outcome<Unit> = Outcome.Failure(AppError.Unknown("not implemented"))
-    suspend fun addTracks(playlistId: Long, trackIds: List<Long>): Outcome<Unit>
+    /**
+     * 返回真正新加的数量，歌单里原来就有的不算。很多首时分批发送，中途失败返回失败，已加的保留，再试一次只补没加上的。
+     * 在线账号只能加自己平台的歌曲，本地账号都可以，不联网。
+     */
+    suspend fun addTracks(playlistId: Long, tracks: List<Track>): Outcome<Int>
     suspend fun removeTracks(playlistId: Long, trackIds: List<Long>): Outcome<Unit>
     suspend fun setSubscribed(playlistId: Long, subscribed: Boolean): Outcome<Unit>
     suspend fun cachedDetail(id: Long): Cached<PlaylistDetail>? = null
@@ -138,6 +146,11 @@ interface SearchRepository {
     suspend fun cachedHot(source: String? = null): Cached<List<HotSearch>>? = null
     suspend fun suggest(keyword: String, source: String? = null): Outcome<List<String>>
     suspend fun search(keyword: String, type: SearchType, next: String? = null, source: String? = null): Outcome<Page<SearchHit>>
+    /**
+     * 在本机的歌词里找歌：当前账号缓存过的、手动选定的、本机歌曲文件自带的和旁边的歌词文件。不联网，与来源无关。
+     * 连在一起的在前，分散在各处的在后。本机歌曲的歌词还没有读完时先给出已找到的，续页等后面的。
+     */
+    suspend fun lyrics(words: String, next: String? = null): Outcome<Page<SearchHit>> = Outcome.Success(Page(emptyList(), null))
     val history: StateFlow<List<String>>          // 只存在本机，最多 20 条
     suspend fun addHistory(keyword: String)
     /** 仅删除当前账号的一条历史。 */
@@ -153,12 +166,32 @@ interface LyricsRepository {
     /** 调试信息中最近一次获取歌词的渠道，按当前账号隔离。 */
     val lyricChannel: Flow<String?> get() = kotlinx.coroutines.flow.flowOf(null)
     suspend fun cachedLyrics(trackId: Long): Cached<Lyrics>? = null
+
+    /**
+     * 用户调整过歌词的歌，只存在本机，不随缓存清除。choice 变化后要重新取歌词（lyrics 与 cachedLyrics 都改给选定的那一份）；
+     * offsetMs 不改歌词里的时间，由显示的一方处理：歌词进度 = 播放位置 - offsetMs，跳到某一句 = 该句时间 + offsetMs。
+     */
+    val tunings: StateFlow<Map<Long, LyricTuning>> get() = NO_TUNINGS
+    suspend fun setOffset(trackId: Long, ms: Long) {}
+    /**
+     * 在已启用的歌词渠道里找，[query] 为 null 时按歌名和歌手找。先回应的先给出，同一首歌在前；后来的接在后面，已给出的不再移动。
+     * 最后一个值的 done 为 true。
+     */
+    fun options(track: Track, query: String? = null): Flow<LyricSearch> = kotlinx.coroutines.flow.flowOf(LyricSearch(emptyList(), true))
+    /** 换成这一条，null 恢复自动选择；时间偏移随之归零。取不到歌词时返回失败，原来的不变。 */
+    suspend fun choose(track: Track, option: LyricOption?): Outcome<Unit> = Outcome.Failure(AppError.Unknown("not implemented"))
+    /** uri 是系统文件选择器给的 content uri。格式同本地歌词文件。 */
+    suspend fun chooseFile(track: Track, uri: String): Outcome<Unit> = Outcome.Failure(AppError.Unknown("not implemented"))
 }
+private val NO_TUNINGS: StateFlow<Map<Long, LyricTuning>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+fun LyricsRepository.offsetOf(trackId: Long?): Long = tunings.value[trackId]?.offsetMs ?: 0L
 
 interface PlaybackController {
     val state: StateFlow<PlaybackState>
     fun play(queue: List<Track>, startIndex: Int, context: QueueContext)
-    fun playNext(track: Track)
+    fun playNext(track: Track) = playNext(listOf(track))
+    /** 按顺序排在当前歌曲之后。 */
+    fun playNext(tracks: List<Track>)
     fun enqueue(tracks: List<Track>)
     /** 换歌（skipTo、next、previous）和跳转（seekTo）时，暂停着的播放器会接着播放；[resume] = false 时保持暂停（一起听照着对方的状态走）。 */
     fun skipTo(index: Int, resume: Boolean = true)
@@ -241,9 +274,26 @@ interface LocalBackup {
     suspend fun restore(uri: String, replace: Boolean): Outcome<Unit>
 }
 
+/**
+ * 自定义封面：用户给歌曲和歌单选的图片。只存在本机，只在显示时代替原封面，不写进歌曲和歌单数据，所以随时可以恢复。
+ * 键是 [songCover] 或 [listCover]，值是 file:// 地址；每次换图地址都不同。
+ */
+interface CustomCovers {
+    val pictures: StateFlow<Map<String, String>>
+    /** uri 是系统图片选择器给的 content uri。图片居中裁成正方形后存一份，不依赖原图。 */
+    suspend fun set(key: String, uri: String): Outcome<Unit>
+    suspend fun reset(key: String)
+}
+fun songCover(id: Long) = "song_$id"
+fun listCover(id: Long) = "list_$id"
+/** 这首歌、这张歌单要显示的封面。 */
+fun Map<String, String>.coverOf(track: Track): String? = this[songCover(track.id)] ?: track.album.coverUrl
+fun Map<String, String>.coverOf(list: PlaylistSummary): String? = this[listCover(list.id)] ?: list.coverUrl
+
 interface SettingsRepository {
     val backup: LocalBackup
     val versions: LocalVersions
+    val covers: CustomCovers
     val settings: StateFlow<AppSettings>
     suspend fun update(transform: (AppSettings) -> AppSettings)
     suspend fun cacheSizeBytes(): Long

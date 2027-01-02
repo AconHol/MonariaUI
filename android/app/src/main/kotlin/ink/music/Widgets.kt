@@ -24,10 +24,13 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import ink.music.core.contract.coverOf
 import ink.music.core.contract.DiscoverRepository
 import ink.music.core.contract.LyricsRepository
 import ink.music.core.contract.PlaybackController
 import ink.music.core.contract.SettingsRepository
+import ink.music.core.contract.offsetOf
+import ink.music.core.model.LyricChoice
 import ink.music.core.model.Lyrics
 import ink.music.core.model.Outcome
 import ink.music.core.model.PlaybackState
@@ -160,22 +163,23 @@ object Widgets {
         val deps = deps(app) ?: return
         started = true
         var lyrics: Lyrics? = null
-        var lyricsFor: Long? = null
+        var lyricsFor: Pair<Long?, LyricChoice?>? = null
         jobs += scope.launch {
-            combine(deps.playback().state, deps.settings().settings) { st, s -> st to s.theme }.collect { (st, theme) ->
+            combine(deps.playback().state, deps.settings().settings, deps.settings().covers.pictures, deps.lyrics().tunings) { st, s, c, _ -> Triple(st, s.theme, c) }.collect { (st, theme, own) ->
                 if (!placed(app)) return@collect
                 val t = st.current
-                if (t?.id != lyricsFor) {
-                    lyricsFor = t?.id
+                val wanted = t?.id to deps.lyrics().tunings.value[t?.id]?.choice
+                if (wanted != lyricsFor) {
+                    lyricsFor = wanted
                     lyrics = t?.let { runCatching { deps.lyrics().cachedLyrics(it.id)?.value }.getOrNull() }
                     // not cached yet (a song the app has not shown): the lyric widgets fetch it
                     if (lyrics == null && t != null) launch {
                         val r = runCatching { deps.lyrics().lyrics(t) }.getOrNull()
-                        if (r is Outcome.Success && lyricsFor == t.id) { lyrics = r.value; snapNow(app, deps, lyrics) }
+                        if (r is Outcome.Success && lyricsFor == wanted) { lyrics = r.value; snapNow(app, deps, lyrics) }
                     }
                 }
-                val cover = t?.album?.coverUrl?.let { loadCover(app, it) }
-                push(app, Snap(t?.name ?: "Monaria", t?.artistText ?: "", st.isPlaying, cover, linesAt(lyrics, st), theme, t != null, progressOf(st)))
+                val cover = t?.let(own::coverOf)?.let { loadCover(app, it) }
+                push(app, Snap(t?.name ?: "Monaria", t?.artistText ?: "", st.isPlaying, cover, linesAt(lyrics, st, deps), theme, t != null, progressOf(st)))
             }
         }
         // the lines and the progress: checked every second while music plays, pushed when the line changes (and the
@@ -185,8 +189,8 @@ object Widgets {
                 delay(1000)
                 val st = deps.playback().state.value
                 val l = last ?: continue
-                if (!st.isPlaying || lyricsFor != st.current?.id) continue
-                val lines = linesAt(lyrics, st)
+                if (!st.isPlaying || lyricsFor?.first != st.current?.id) continue
+                val lines = linesAt(lyrics, st, deps)
                 // only the lines and the progress change: sent as a partial update (the panel and the cover stay
                 // where they are, instead of crossing to the launcher again every few seconds)
                 if ((lines != l.lines || SystemClock.elapsedRealtime() - lastProgressAt > 4000) && placed(app))
@@ -198,7 +202,7 @@ object Widgets {
     private fun snapNow(app: Context, deps: WidgetDeps, ly: Lyrics?) {
         val l = last ?: return
         val st = deps.playback().state.value
-        push(app, Snap(l.title, l.artist, l.playing, l.cover, linesAt(ly, st), l.theme, l.hasTrack, progressOf(st)))
+        push(app, Snap(l.title, l.artist, l.playing, l.cover, linesAt(ly, st, deps), l.theme, l.hasTrack, progressOf(st)))
     }
 
     fun stopIfUnused(ctx: Context) {
@@ -212,9 +216,9 @@ object Widgets {
 
     private fun progressOf(st: PlaybackState): Int = if (st.durationMs <= 0) 0 else (positionOf(st) * 1000 / st.durationMs).toInt().coerceIn(0, 1000)
 
-    private fun linesAt(ly: Lyrics?, st: PlaybackState): Lines {
+    private fun linesAt(ly: Lyrics?, st: PlaybackState, deps: WidgetDeps): Lines {
         val lines = ly?.lines?.filter { it.text.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: return Lines(null, null, null)
-        val pos = positionOf(st)
+        val pos = positionOf(st) - deps.lyrics().offsetOf(st.current?.id)
         if (pos < lines[0].startMs) return Lines(null, "●  ○  ○", lines[0].text)
         val i = lines.indexOfLast { it.startMs <= pos }
         return Lines(lines.getOrNull(i - 1)?.text, lines[i].text, lines.getOrNull(i + 1)?.text)
@@ -423,7 +427,8 @@ object Widgets {
                 }
                 if (list.isNotEmpty()) {
                     val items = list.take(4)
-                    val covers = items.map { p -> p.coverUrl?.let { bitmap(app, it, 180) } }
+                    val own = d.settings().covers.pictures.value
+                    val covers = items.map { p -> own.coverOf(p)?.let { bitmap(app, it, 180) } }
                     recAt = SystemClock.elapsedRealtime()
                     pushRec(app, Rec(title, note, items, covers, theme))
                 } else pushRec(app, recLast ?: Rec(app.getString(R.string.widget_rec_title), app.getString(if (owner.isEmpty()) R.string.widget_rec_none else R.string.widget_rec_offline), emptyList(), emptyList(), theme))

@@ -9,7 +9,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import ink.music.core.model.AudioPulse
@@ -25,24 +24,25 @@ import kotlin.math.sqrt
  * every ~23 ms block. Passes the audio through untouched, and does nothing while no one shows the pulse.
  */
 @OptIn(UnstableApi::class)
-internal object AudioPulseSink : TeeAudioProcessor.AudioBufferSink {
+internal object AudioPulseSink {
     private var rate = 44100
     private var channels = 2
     private var encoding = C.ENCODING_PCM_16BIT
     private var lowState = 0f
-    // the output holds roughly this much audio between our tap and the speaker
-    private const val AHEAD_NS = 220_000_000L
 
-    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+    /** [aheadNs]: how long the output holds the sound before it is heard. */
+    fun tap(aheadNs: Long) = TeeAudioProcessor(object : TeeAudioProcessor.AudioBufferSink {
+        override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) = AudioPulseSink.flush(sampleRateHz, channelCount, encoding)
+        override fun handleBuffer(buffer: ByteBuffer) = handle(buffer, aheadNs)
+    })
+
+    private fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         rate = sampleRateHz.coerceAtLeast(1); channels = channelCount.coerceAtLeast(1); this.encoding = encoding
         lowState = 0f
         AudioPulse.reset()
     }
 
-    override fun handleBuffer(buffer: ByteBuffer) = handle(buffer, AHEAD_NS)
-
-    /** [aheadNs]: how long the output holds it before it is heard. */
-    fun handle(buffer: ByteBuffer, aheadNs: Long) {
+    private fun handle(buffer: ByteBuffer, aheadNs: Long) {
         if (!AudioPulse.wanted) return
         val b = buffer.duplicate().order(ByteOrder.nativeOrder())
         val bytes = when (encoding) { C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_FLOAT -> 4; else -> return }
@@ -75,17 +75,15 @@ internal object AudioPulseSink : TeeAudioProcessor.AudioBufferSink {
 }
 
 /**
- * The default renderers, with [AudioPulseSink] tapped into the audio chain, and one in front for APE and ALAC. [usb]: the
- * other way out, for a DAC of its own. [rate]: see [MixerRate].
+ * The default renderers, with one in front for APE and ALAC, and a sink of our own ([FineSink]). On the way to it the
+ * sound is measured for [AudioPulse], set to the level of the others ([levels]), and brought to the [rate] of the phone
+ * ([MixerRate]). [usb]: the other way out, for a DAC of its own.
  */
 @OptIn(UnstableApi::class)
-internal class PulseRenderersFactory(context: Context, private val usb: UsbOutput, private val rate: (Int) -> Int) : DefaultRenderersFactory(context) {
-    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
-        val shared = DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput).setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf(MixerRate(rate), TeeAudioProcessor(AudioPulseSink))).build()
-        fun own(float: Boolean) = DefaultAudioSink.Builder(context).setEnableFloatOutput(float).setAudioOutputProvider(usb).build()
-        return RoutedAudioSink(shared, own(float = true), own(float = false), usb)
-    }
+internal class PulseRenderersFactory(context: Context, private val usb: UsbOutput, private val levels: SongLevels, private val rate: (Int) -> Int) : DefaultRenderersFactory(context) {
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink = RoutedAudioSink(
+        FineSink(context, null, AudioPulseSink.tap(220_000_000), SongLevel(levels), MixerRate(rate)),
+        FineSink(context, usb, AudioPulseSink.tap(UsbOutput.AHEAD_NS), SongLevel(levels)), usb)
 
     override fun buildAudioRenderers(context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
         audioSink: AudioSink, eventHandler: Handler, eventListener: AudioRendererEventListener, out: ArrayList<Renderer>) {

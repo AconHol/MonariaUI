@@ -52,11 +52,24 @@ class LxSources(
     override fun logs(id: String) = journal(id).lines.asStateFlow()
     override fun clearLogs(id: String) { journal(id).lines.value = emptyList() }
 
-    private suspend fun execute(id: String, request: JsonObject? = null, timeoutMs: Long = CALL_MS, log: SourceLog = journal(id)): JsonObject? {
-        val result = client.execute(id, request, timeoutMs, log::add)
+    private suspend fun execute(id: String, request: JsonObject? = null, timeoutMs: Long = CALL_MS, log: SourceLog = journal(id)): JsonObject? =
+        ask(id, request, timeoutMs, log).value
+
+    private suspend fun ask(id: String, request: JsonObject?, timeoutMs: Long = CALL_MS, log: SourceLog = journal(id)): ScriptResult {
+        val result = client.execute(id, request, timeoutMs, filled(id), log::add)
         if (result.value == null) log.add("error " + (result.error ?: BROKEN) + result.detail?.let { ": $it" }.orEmpty())
-        return result.value
+        return result
     }
+    private fun filled(id: String) = prefs.getString("vars:$id", null) ?: "{}"
+    override fun variables(id: String): Map<String, String> =
+        Json.parseToJsonElement(filled(id)).jsonObject.mapValues { it.value.jsonPrimitive.content }
+    override suspend fun setVariables(id: String, values: Map<String, String>) {
+        startup.join()
+        val keys = list.value.find { it.id == id }?.variables?.map { it.key } ?: return
+        val kept = values.filterKeys { it in keys }.filterValues { it.isNotEmpty() && it.length <= 65_536 }
+        prefs.edit().putString("vars:$id", JsonObject(kept.mapValues { JsonPrimitive(it.value) }).toString()).apply()
+    }
+
     private val list = MutableStateFlow(emptyList<LxScript>())
     private val active = MutableStateFlow(prefs.getString("active", null))
     override val scripts = list.asStateFlow()
@@ -73,6 +86,28 @@ class LxSources(
             }
         if (list.value.none { it.id == active.value && it.available && it.type == SourceType.LX }) select(null)
         settleCatalog()
+        scope.launch { renew() }
+    }
+
+    /**
+     * Once after an update that gave plugins more to work with: those that failed are run again, and the others asked
+     * for what they did not tell before (the values they want filled in).
+     */
+    private suspend fun renew() {
+        startup.join()
+        for (script in list.value.filter { it.type == SourceType.MUSICFREE }) {
+            val previous = prefs.getString(script.id, null) ?: continue
+            val meta = Json.parseToJsonElement(previous).jsonObject
+            if (meta.text("host") == HOST || meta.text("missing") == "true") continue
+            if (script.status is LxStatus.Failed) { reload(script.id); continue }
+            val told = execute(script.id) ?: continue
+            lock.withLock {
+                if (prefs.getString(script.id, null) != previous) return@withLock
+                val next = JsonObject(meta + told.filterKeys { it in setOf("methods", "userVariables") } + ("host" to JsonPrimitive(HOST)))
+                prefs.edit().putString(script.id, next.toString()).apply()
+                list.update { rows -> rows.map { if (it.id == script.id) it.validated(next) else it } }
+            }
+        }
     }
 
     private fun LxScript.validated(meta: JsonObject?): LxScript {
@@ -97,6 +132,11 @@ class LxSources(
                 if (lyrics.isNotEmpty()) add("lyric")
                 if (pictures.isNotEmpty()) add("pic")
             }, enabled = !prefs.getBoolean("disabled:$id", false),
+            variables = (meta?.get("userVariables") as? JsonArray).orEmpty().filterIsInstance<JsonObject>().take(32).mapNotNull { row ->
+                val key = row.text("key")?.takeIf { it.length in 1..200 } ?: return@mapNotNull null
+                SourceVariable(key, row.text("name")?.take(100)?.ifBlank { null } ?: key, row.text("hint")?.take(300)?.ifBlank { null },
+                    secret = row.text("type") == "password" || Regex("(?i)pass(word|wd)?$|密码").containsMatchIn(key + "\n" + row.text("name").orEmpty()))
+            },
             updateNote = meta?.text("log"), updateUrl = listOf("origin", "srcUrl", "updateUrl")
                 .firstNotNullOfOrNull { meta?.text(it)?.let(::safeLink) })
     }
@@ -105,13 +145,36 @@ class LxSources(
         ?.takeIf { it.username.isEmpty() && it.password.isEmpty() && it.query == null }
         ?.newBuilder()?.fragment(null)?.build()?.toString()
 
-    override suspend fun importFile(uri: String) = install(null, null) {
+    override suspend fun importFile(uri: String) = importFrom(null) {
         val content = Uri.parse(uri)
         require(content.scheme == "content")
         checkNotNull(context.contentResolver.openInputStream(content)).use { it.readLimited().decodeToString() }
     }
 
-    override suspend fun importUrl(url: String) = install(null, url) { download(url) }
+    override suspend fun importUrl(url: String) = importFrom(url) { download(url) }
+
+    /** A script, or the list of a MusicFree subscription: its plugins one after another, those already here brought up to date. */
+    private suspend fun importFrom(origin: String?, read: suspend () -> String): Outcome<LxScript> {
+        val content = scope.async(Dispatchers.IO) { runCatching { read() } }.await()
+        val links = content.getOrNull()?.let(::subscription)
+        if (links == null) return install(null, origin) { content.getOrThrow() }
+        // (in the app's own scope, as each import is: leaving the page does not stop it)
+        return scope.async {
+            startup.join()
+            var failed: Outcome.Failure? = null
+            val done = links.mapNotNull { link ->
+                val here = list.value.find { it.updateUrl != null && it.updateUrl == safeLink(link) && it.status != LxStatus.Loading }
+                when (val one = if (here != null && here.status is LxStatus.Ready) update(here.id) else {
+                    here?.let { remove(it.id) }
+                    install(null, link) { download(link) }
+                }) {
+                    is Outcome.Success -> one.value
+                    is Outcome.Failure -> { failed = one; null }
+                }
+            }
+            done.firstOrNull()?.let { Outcome.Success(it) } ?: checkNotNull(failed)
+        }.await()
+    }
 
     private class NoScript(val code: Int) : java.io.IOException("HTTP $code")
 
@@ -162,7 +225,7 @@ class LxSources(
                 if (existing == null) list.update { it + script }
                 else if (again) list.update { rows -> rows.map { if (it.id == id) it.copy(status = LxStatus.Loading) else it } }
                 log.add("info ${script.name} ${script.version.orEmpty()}".trimEnd() + " (${raw.length / 1024} KB)")
-                val ran = client.execute(staging, null, IMPORT_MS, log::add)
+                val ran = client.execute(staging, null, IMPORT_MS, filled(id), log::add)
                 if (staging != id) client.forget(staging)
                 val result = ran.value
                 val meta = buildJsonObject {
@@ -171,10 +234,11 @@ class LxSources(
                         when (key) {
                             "srcUrl","updateUrl" -> put(key,result.text(key)?.let(::safeLink))
                             "log" -> put(key,result.text(key)?.let(SourceLog::redact))
-                            "platform","version","author","methods","sources","lyricSources","picSources" -> put(key,value)
+                            "platform","version","author","methods","userVariables","sources","lyricSources","picSources" -> put(key,value)
                         }
                     }
                     put("type", script.type.name)
+                    put("host", HOST)
                     put("origin", origin?.let(::safeLink))
                 }
                 lock.withLock {
@@ -207,7 +271,7 @@ class LxSources(
                     else -> AppError.Unknown("无法读取脚本")
                 })
             } finally {
-                if (existing != null) context.scriptFile(staging).delete()
+                if (existing != null) { context.scriptFile(staging).delete(); context.storeFile(staging).delete() }
             }
         }.await()
 
@@ -216,8 +280,10 @@ class LxSources(
         val source = list.value.find { it.id == id && it.available && it.type == SourceType.MUSICFREE && method in it.methods }
             ?: return null
         val request = buildJsonObject { put("method",method); put("args",args) }
-        val value = execute(id,request)?.get("result")
-        return value?.takeIf { source in list.value && it != JsonNull }
+        val ran = ask(id,request)
+        val value = ran.value?.get("result")?.takeIf { it != JsonNull }
+        if (value == null && ran.offline) throw java.io.IOException("No reply")
+        return value?.takeIf { source in list.value }
     }
 
     /** The plugin songs are looked for in stays the one chosen while it can be used. Otherwise it is the first that can. */
@@ -253,8 +319,9 @@ class LxSources(
             if (list.value.none { it.id == id }) return@withLock
             AtomicFile(context.scriptFile(id)).delete()
             if (active.value == id) select(null)
-            prefs.edit().remove(id).remove("disabled:$id").apply()
+            prefs.edit().remove(id).remove("disabled:$id").remove("vars:$id").apply()
             client.forget(id)
+            context.storeFile(id).delete()
             dropLog(id)
             list.update { rows -> rows.filterNot { it.id == id } }
         }
@@ -275,7 +342,7 @@ class LxSources(
                     put("author",script.author)
                     put("origin",script.updateUrl?.let(::safeLink))
                     put("enabled",script.enabled)
-                    for (key in listOf("methods","sources","lyricSources","picSources","platform"))
+                    for (key in listOf("methods","userVariables","sources","lyricSources","picSources","platform"))
                         meta?.get(key)?.let { put(key,it) }
                     if (includeScripts && meta?.text("missing") != "true")
                         put("body",context.scriptFile(script.id).inputStream().use { it.readLimited().decodeToString() })
@@ -296,7 +363,7 @@ class LxSources(
             require(!row.text("title").isNullOrBlank())
             SourceType.valueOf(requireNotNull(row.text("type")))
             val meta = buildJsonObject {
-                for (key in listOf("type","title","author","version","methods","sources","lyricSources","picSources","platform"))
+                for (key in listOf("type","title","author","version","methods","userVariables","sources","lyricSources","picSources","platform"))
                     row[key]?.let { put(key,it) }
                 put("origin",row.text("origin")?.let(::safeLink))
                 if (raw == null) put("missing","true")
@@ -322,8 +389,9 @@ class LxSources(
             }
             if (replace) for (old in before.filter { it.id !in ids }) {
                 AtomicFile(context.scriptFile(old.id)).delete()
-                editor.remove(old.id).remove("disabled:" + old.id)
+                editor.remove(old.id).remove("disabled:" + old.id).remove("vars:" + old.id)
                 client.forget(old.id)
+                context.storeFile(old.id).delete()
                 dropLog(old.id)
             }
             check(editor.commit())
@@ -381,6 +449,7 @@ class LxSources(
         }
     }
 
+    /** @throws java.io.IOException if the script could not reach anything, which is no answer about the song. */
     suspend fun resolve(input: Track, quality: Quality, extra: Map<String, String> = emptyMap(), scriptId: String): LxAudio? {
         startup.join()
         val track = input.native(list.value,extra) ?: return null
@@ -391,12 +460,16 @@ class LxSources(
             put("quality",quality.name)
             put("musicInfo",if (key == "local") lyricRequest(track,key)["musicInfo"]!! else musicInfo(track,extra))
         }
-        return tryScripts(choices) { script ->
-            val result = execute(script.id,request,(SCRIPTS_MS / choices.size).coerceIn(PLAY_MIN_MS,PLAY_MS))
-            val url = result?.text("url")
+        var offline = false
+        val found = tryScripts(choices) { script ->
+            val ran = ask(script.id,request,(SCRIPTS_MS / choices.size).coerceIn(PLAY_MIN_MS,PLAY_MS))
+            val url = ran.value?.text("url")
+            if (url == null) offline = ran.offline
             if (url == null || script !in list.value) null
-            else LxAudio(url,Quality.valueOf(result.text("quality")!!),script.name)
+            else LxAudio(url,Quality.valueOf(ran.value.text("quality")!!),script.name)
         }
+        if (found == null && offline) throw java.io.IOException("No reply")
+        return found
     }
 }
 
@@ -436,3 +509,13 @@ private const val PLAY_MS = 30_000L
 private const val PLAY_MIN_MS = 12_000L
 private const val SCRIPTS_MS = 45_000L
 private const val RECORD = "\u001e"
+/** Of what the app offers plugins: higher than what is noted with one, and it is worth asking it again. */
+private const val HOST = "2"
+
+/** The plugins a MusicFree subscription lists ({"plugins":[{"name","url","version"}]}), or null if [raw] is not one. */
+internal fun subscription(raw: String): List<String>? {
+    if (!raw.removePrefix("\uFEFF").trimStart().startsWith("{")) return null
+    val rows = runCatching { Json.parseToJsonElement(raw.removePrefix("\uFEFF")).jsonObject["plugins"] as? JsonArray }.getOrNull() ?: return null
+    return rows.mapNotNull { (it as? JsonObject)?.text("url")?.trim()?.takeIf { url -> url.toHttpUrlOrNull() != null } }.distinct().take(200)
+        .ifEmpty { null }
+}

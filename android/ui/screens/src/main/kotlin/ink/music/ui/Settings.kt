@@ -57,8 +57,8 @@ internal fun choices(scripts: List<LxScript> = emptyList()): Map<String, Choice<
     return mapOf(
         "localCatalog" to Choice(tx("曲库"), scripts.filter { it.catalogCapable }.map { Triple(it.id,it.name,null) },
             { it.localSourceId }, { s,v -> s.copy(localSourceId = v) }),
-        "gain" to Choice(tx("回放增益"), listOf(
-            Triple(GainMode.OFF, tx("关闭"), null),
+        "gain" to Choice(tx("音量均衡"), listOf(
+            Triple(GainMode.OFF, tx("关"), null),
             Triple(GainMode.TRACK, tx("按歌曲"), null),
             Triple(GainMode.ALBUM, tx("按专辑"), null)), { it.gainMode }, { s, v -> s.copy(gainMode = v) }),
         "localMin" to Choice(tx("忽略短音频"), listOf(
@@ -105,7 +105,7 @@ internal fun choices(scripts: List<LxScript> = emptyList()): Map<String, Choice<
             Triple(PlaylistOrder.DEFAULT, tx("默认顺序"), tx("按创建的先后排列")),
             Triple(PlaylistOrder.RECENT, tx("最近打开"), tx("最近打开的歌单排在前面，“我喜欢的音乐”始终第一")),
             Triple(PlaylistOrder.NAME, tx("名称"), tx("从 A 到 Z，中文按拼音与英文混排，“我喜欢的音乐”始终第一"))), { it.playlistOrder }, { s, v -> s.copy(playlistOrder = v) }),
-        "coverPress" to Choice(tx("长按封面"), listOf(Triple(CoverPress.VIEW, tx("查看封面"), null), Triple(CoverPress.SAVE, tx("保存图片"), null), Triple(CoverPress.OFF, tx("关闭"), null)),
+        "coverPress" to Choice(tx("长按封面"), listOf(Triple(CoverPress.VIEW, tx("查看封面"), null), Triple(CoverPress.SAVE, tx("保存图片"), null), Triple(CoverPress.OFF, tx("关"), null)),
             { it.coverPress }, { s, v -> s.copy(coverPress = v) }),
         "language" to Choice(tx("语言"), listOf(Triple(AppLanguage.SYSTEM, tx("跟随系统"), null), Triple(AppLanguage.ZH, "中文", null), Triple(AppLanguage.EN, "English", null)),
             { it.language }, { s, v -> s.copy(language = v) }),
@@ -447,7 +447,8 @@ fun SettingsSectionPage(nav: Nav, r: Route.SettingsSection) {
                     }
                     SettingRow(tx("音频设备断开时暂停"), sw = s.pauseOnUnplug) { set { it.copy(pauseOnUnplug = !it.pauseOnUnplug) } }
                     SettingRow(tx("与其他应用同时播放"), sw = s.playWithOthers) { set { it.copy(playWithOthers = !it.playWithOthers) } }
-                    SettingRow(tx("扬声器播放优化"), sw = s.speakerRate) { set { it.copy(speakerRate = !it.speakerRate) } }
+                    choiceRow("gain")
+                    SettingRow(tx("扬声器与蓝牙播放优化"), sw = s.speakerRate) { set { it.copy(speakerRate = !it.speakerRate) } }
                     UsbRows(s.usbExclusive) { set { it.copy(usbExclusive = !it.usbExclusive) } }
                     SettingRow(tx("常驻通知"), tx("暂停后通知栏的播放控制仍然保留，不会被划掉。"), sw = s.persistentNotification) { set { it.copy(persistentNotification = !it.persistentNotification) } }
                     LocalSleepCountdownPreference.current?.let { preference ->
@@ -744,6 +745,7 @@ fun DebugPage(nav: Nav) {
                 if (source != null) row(tx("歌词来源"),when (source) {
                     "MUSICFREE" -> "MusicFree"
                     "LOCAL" -> tx("本地音乐")
+                    LYRIC_FILE -> tx("从文件导入")
                     else -> source
                 })
             }

@@ -1,9 +1,7 @@
 package ink.music.playback.usb
 
-import android.media.AudioDeviceInfo
 import androidx.annotation.OptIn
 import androidx.media3.common.C
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOutput
@@ -11,7 +9,7 @@ import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig
-import ink.music.playback.AudioPulseSink
+import ink.music.playback.PlainOutput
 import ink.music.playback.usb.qiny.UsbOutputPlan
 import ink.music.playback.usb.qiny.planUsbOutput
 import java.nio.ByteBuffer
@@ -151,8 +149,7 @@ internal class UsbOutput(private val tell: (UsbSource, Event) -> Unit, private v
     override fun removeListener(listener: AudioOutputProvider.Listener) = Unit
     override fun release() = giveBack()
 
-    private inner class Output(private val config: OutputConfig, private val stream: UsbStream?, private val packer: PcmPacker, private val to: UsbOutputPlan) : AudioOutput {
-        private val listeners = LinkedHashSet<AudioOutput.Listener>()
+    private inner class Output(config: OutputConfig, private val stream: UsbStream?, private val packer: PcmPacker, private val to: UsbOutputPlan) : PlainOutput(config) {
         private val chunk = config.sampleRate / 50
         private var packed = room(packer.room(chunk))
         private val stats = LongArray(3)
@@ -168,8 +165,6 @@ internal class UsbOutput(private val tell: (UsbSource, Event) -> Unit, private v
 
         private fun room(bytes: Int) = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN).apply { limit(0) }
 
-        init { AudioPulseSink.flush(config.sampleRate, Integer.bitCount(config.channelMask), config.encoding) }
-
         override fun play() { if (alive) { stream!!.setPaused(false); pump() } }
         override fun pause() { if (alive) stream!!.setPaused(true) }
 
@@ -179,7 +174,6 @@ internal class UsbOutput(private val tell: (UsbSource, Event) -> Unit, private v
                 val frames = minOf(chunk, buffer.remaining() / packer.inFrameBytes)
                 if (frames == 0) { buffer.position(buffer.limit()); break }
                 val part = buffer.duplicate().apply { limit(position() + frames * packer.inFrameBytes) }
-                AudioPulseSink.handle(part, AHEAD_NS)
                 packed.clear()
                 packer.pack(part, frames, packed)
                 packed.flip()
@@ -212,10 +206,10 @@ internal class UsbOutput(private val tell: (UsbSource, Event) -> Unit, private v
             pump()
             if (!alive) return last
             stream!!.stats(stats)
-            if (stats[2] > dry) { dry = stats[2]; if (!stopped) listeners.toList().forEach(AudioOutput.Listener::onUnderrun) }
+            if (stats[2] > dry) { dry = stats[2]; if (!stopped) tell(AudioOutput.Listener::onUnderrun) }
             val all = Util.sampleCountToDurationUs(written, config.sampleRate)
             var at = Util.sampleCountToDurationUs(stats[0], to.outputSampleRate)
-            if (at > 0 && !advancing) { advancing = true; listeners.toList().forEach { it.onPositionAdvancing(System.currentTimeMillis() - at / 1000) } }
+            if (at > 0 && !advancing) { advancing = true; tell { it.onPositionAdvancing(System.currentTimeMillis() - at / 1000) } }
             // The end does not rest on the count alone: what the bus lost on the way is never reported as played.
             if (stopped && !packed.hasRemaining() && stats[1] == 0L) {
                 if (emptySince == 0L) emptySince = now()
@@ -236,35 +230,21 @@ internal class UsbOutput(private val tell: (UsbSource, Event) -> Unit, private v
             if (released) return
             if (alive) { stream!!.setPaused(true); stream.flush() }
             released = true
-            AudioPulseSink.flush(config.sampleRate, Integer.bitCount(config.channelMask), config.encoding)
-            listeners.toList().forEach(AudioOutput.Listener::onReleased)
+            tell(AudioOutput.Listener::onReleased)
         }
 
         override fun setVolume(volume: Float) { if (alive) { this@UsbOutput.volume = volume; applyGain() } }
-        override fun isOffloadedPlayback() = false
-        override fun getAudioSessionId() = config.audioSessionId
-        override fun getSampleRate() = config.sampleRate
         override fun getBufferSizeInFrames() = (config.sampleRate * RING_MS / 1000).toLong()
-        override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
-        override fun isStalled() = false
-        override fun addListener(listener: AudioOutput.Listener) { listeners += listener }
-        override fun removeListener(listener: AudioOutput.Listener) { listeners -= listener }
-        override fun setPlaybackParameters(playbackParams: PlaybackParameters) = Unit
-        override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) = Unit
-        override fun setOffloadEndOfStream() = Unit
-        override fun attachAuxEffect(effectId: Int) = Unit
-        override fun setAuxEffectSendLevel(level: Float) = Unit
-        override fun setPreferredDevice(preferredDevice: AudioDeviceInfo?) = Unit
     }
 
-    private companion object {
-        const val RING_MS = 500
+    companion object {
+        private const val RING_MS = 500
         /** What is on its way when the buffer is empty (usb_bridge.cpp: 128 ms), and a little more. */
-        const val REST_MS = 170L
+        private const val REST_MS = 170L
         /** From here to the ear, at the start. */
         const val AHEAD_NS = 130_000_000L
         /** Stands in where there is no DAC any more: nothing is ever sent in it. */
-        val SILENT = ink.music.playback.usb.qiny.UsbAudioOutputFormat(0, 0, 0, 0, 1, ink.music.playback.usb.qiny.UsbAudioSyncType.entries.first(),
+        private val SILENT = ink.music.playback.usb.qiny.UsbAudioOutputFormat(0, 0, 0, 0, 1, ink.music.playback.usb.qiny.UsbAudioSyncType.entries.first(),
             0, 0, 1, 2, 2, 16, false, 0, 0, emptyList(), false, 0, 0)
     }
 }

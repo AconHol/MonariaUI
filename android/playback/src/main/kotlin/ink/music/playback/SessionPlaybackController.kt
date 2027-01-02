@@ -39,6 +39,8 @@ import kotlinx.coroutines.launch
 
 /** Queues at least this long have their media items made off the main thread. */
 private const val BUILD_OFF_MAIN = 40
+/** How long the buttons wait for a new queue to come back from the service. */
+private const val START_MS = 10_000L
 
 @Singleton
 @OptIn(UnstableApi::class)
@@ -113,6 +115,8 @@ internal class SessionPlaybackController @Inject constructor(
                 }
             }
         }, Executor { main.post(it) })
+        // (should the queue never come as it was sent, the buttons work again)
+        main.postDelayed({ if (starting === queue) { starting = null; drain() } }, START_MS)
     }
 
     private fun finishStart(player: MediaController) {
@@ -147,8 +151,8 @@ internal class SessionPlaybackController @Inject constructor(
         if (currentIndex + 1 < items.size) addMediaItems(items.subList(currentIndex + 1, items.size))
     }
 
-    override fun playNext(track: Track) = command {
-        addMediaItem(if (mediaItemCount == 0) 0 else (currentMediaItemIndex + 1).coerceAtMost(mediaItemCount), track.mediaItem())
+    override fun playNext(tracks: List<Track>) = withMediaItems(tracks) {
+        addMediaItems(if (mediaItemCount == 0) 0 else (currentMediaItemIndex + 1).coerceAtMost(mediaItemCount), it)
     }
 
     override fun enqueue(tracks: List<Track>) = withMediaItems(tracks) { addMediaItems(it) }

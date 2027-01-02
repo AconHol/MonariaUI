@@ -121,7 +121,7 @@ fun SongInfoPage(nav: Nav, r: Route.SongInfo) {
     }
     InkLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("歌曲信息")) }
-        item { DetailHead(t.album.coverUrl, t.name, t.artistText, null) }
+        item { DetailHead(t.cover, t.name, t.artistText, null) }
         item {
             Group(tx("歌曲"))
             for (a in t.artists) row(tx("歌手"), a.name) { nav.go(Route.Artist(a.id, a.name)) }

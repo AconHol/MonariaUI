@@ -6,6 +6,16 @@ import ink.music.core.model.*
 import ink.music.data.cloud.parseLrc
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -125,7 +135,7 @@ internal class LivePlaylistRepository @Inject constructor(
 
     override suspend fun delete(playlistId: Long) = edit { delete(it, playlistId) }
 
-    override suspend fun addTracks(playlistId: Long, trackIds: List<Long>) = edit { change(it, playlistId, trackIds, true) }
+    override suspend fun addTracks(playlistId: Long, tracks: List<Track>) = edit { add(it, playlistId, tracks) }
     override suspend fun removeTracks(playlistId: Long, trackIds: List<Long>) = edit { change(it, playlistId, trackIds, false) }
 
     override suspend fun setSubscribed(playlistId: Long, subscribed: Boolean) = unsupported
@@ -190,15 +200,60 @@ internal class LiveDiscoverRepository @Inject constructor(
 internal class LiveLyricsRepository @Inject constructor(
     private val cache: LocalCache, private val session: SessionRuntime,
     private val device: DeviceMusic? = null, private val channels: LyricChannels? = null,
-    private val catalog: LiveCatalogRepository? = null,
+    private val catalog: LiveCatalogRepository? = null, private val files: LyricFiles? = null,
 ) : LyricsRepository {
+    override val tunings get() = files?.all ?: super.tunings
+    override suspend fun setOffset(trackId: Long, ms: Long) { files?.offset(trackId,ms) }
+
+    override fun options(track: Track, query: String?): Flow<LyricSearch> = flow {
+        val found = mutableListOf<LyricOption>()
+        var silent = true
+        var asked = false
+        coroutineScope {
+            val answers = (channels?.run { find(track,query?.trim()?.takeIf(String::isNotEmpty),order()) } ?: emptyFlow()).buffer(Channel.UNLIMITED).produceIn(this)
+            for (first in answers) {
+                // (those that answer at about the same time are put in order together)
+                val batch = mutableListOf(first)
+                delay(300)
+                while (true) { val more = answers.tryReceive(); if (more.isSuccess) batch += more.getOrNull() else break }
+                asked = true
+                if (batch.any { it != null }) silent = false
+                val fresh = track.inOrder(batch.filterNotNull()).filter { new -> found.none { it.id == new.id } }
+                if (fresh.isNotEmpty()) { found += fresh; emit(LyricSearch(found.toList(),false)) }
+            }
+        }
+        emit(LyricSearch(found.toList(),true,AppError.Offline.takeIf { asked && silent }))
+    }.flowOn(Dispatchers.IO)
+
+    override suspend fun choose(track: Track, option: LyricOption?): Outcome<Unit> {
+        if (option == null) return keep(track,null,null)
+        val found = withContext(Dispatchers.IO) { attempt { channels?.read(option) } } ?: return Outcome.Failure(AppError.Offline)
+        if (!found.found()) return Outcome.Failure(AppError.Unknown("这一条没有歌词"))
+        return keep(track,LyricChoice(option.id,option.source,listOf(option.song.name,option.song.artistText).filter(String::isNotBlank).joinToString(" · ")),found)
+    }
+
+    override suspend fun chooseFile(track: Track, uri: String): Outcome<Unit> {
+        val (name, text) = device?.lyricFile(uri) ?: return Outcome.Failure(AppError.Unknown("无法读取这个文件"))
+        val found = plainOrLrc(text,track.durationMs)
+        if (!found.found()) return Outcome.Failure(AppError.Unknown("这个文件里没有歌词"))
+        return keep(track,LyricChoice("$LYRIC_FILE/${System.currentTimeMillis()}",LYRIC_FILE,name),found)
+    }
+
+    private suspend fun keep(track: Track, choice: LyricChoice?, lyrics: Lyrics?): Outcome<Unit> =
+        if (files?.choose(track.id,choice,lyrics,track) == true) Outcome.Success(Unit) else Outcome.Failure(AppError.Unknown("无法保存歌词"))
+
+    private suspend fun chosen(trackId: Long): Lyrics? = files?.chosen(trackId)?.let { (choice, lyrics) ->
+        last.value = session.cacheAccount().key to if (choice.source in CHANNELS) choice.source else "MusicFree"
+        lyrics
+    }
+
     private val last = MutableStateFlow<Pair<Long,String>?>(null)
     override val lyricChannel = combine(last,session.session) { hit, current ->
         hit?.takeIf { it.first == current.ownerId }?.second
     }
 
-    override suspend fun lyrics(track: Track) = load(track.id,track)
-    override suspend fun lyrics(trackId: Long) = load(trackId,null)
+    override suspend fun lyrics(track: Track) = chosen(track.id)?.let { Outcome.Success(it) } ?: load(track.id,track)
+    override suspend fun lyrics(trackId: Long) = chosen(trackId)?.let { Outcome.Success(it) } ?: load(trackId,null)
 
     // Widgets, the player and the media session can all request the same lyrics at track change.
     private val inFlight = ConcurrentHashMap<String,CompletableDeferred<Outcome<Lyrics>?>>()
@@ -276,7 +331,7 @@ internal class LiveLyricsRepository @Inject constructor(
         }
         if (!account.valid()) return Outcome.Failure(AppError.SessionExpired)
         val hit = found ?: run { last.value = null; return own }
-        cache.put(key,StoredLyrics(hit.value).copy(channel=hit.channel),account.valid)
+        cache.put(key,StoredLyrics(hit.value).copy(channel=hit.channel,song=song?.takeIf { it.id == trackId && platform != Platform.LOCAL }?.let(::StoredTrack)),account.valid)
         if (!account.valid()) return Outcome.Failure(AppError.SessionExpired)
         last.value = account.key to hit.channel
         return Outcome.Success(hit.value)
@@ -291,9 +346,12 @@ internal class LiveLyricsRepository @Inject constructor(
     }
 
     override suspend fun cachedLyrics(trackId: Long): Cached<Lyrics>? {
+        chosen(trackId)?.let { return Cached(it,System.currentTimeMillis()) }
         val order = channels?.order() ?: LyricSource.entries
         if (order.isEmpty()) return null
         val account = session.cacheAccount()
         return cached(account, lyricKey(account, trackId, order))
     }
 }
+
+private val CHANNELS = listOf("LX","LRCLIB",LYRIC_FILE)   // (a plugin is known by its id)

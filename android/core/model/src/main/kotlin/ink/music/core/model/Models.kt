@@ -86,18 +86,8 @@ data class LocalInfo(
 
 /** 回放增益标签：单位 dB，峰值 1 为满幅。 */
 data class ReplayGain(val trackDb: Float? = null, val trackPeak: Float? = null, val albumDb: Float? = null, val albumPeak: Float? = null)
-/** 按回放增益调整本地歌曲的音量：不调整、每首一样响、保留专辑内的强弱。 */
+/** 音量均衡：不调整、每首一样响、有专辑增益标签的本地歌曲保留专辑内的强弱（其他歌曲同“每首一样响”）。 */
 enum class GainMode { OFF, TRACK, ALBUM }
-
-/** 播放器音量（0..1）。只能调低：需要调高的歌保持原音量。 */
-fun ReplayGain?.volume(mode: GainMode): Float {
-    if (this == null || mode == GainMode.OFF) return 1f
-    val album = mode == GainMode.ALBUM && albumDb != null || trackDb == null
-    val db = (if (album) albumDb else trackDb) ?: return 1f
-    val factor = Math.pow(10.0, db / 20.0).toFloat()
-    val peak = (if (album) albumPeak else trackPeak) ?: 0f
-    return minOf(factor, if (peak > 0f) 1f / peak else 1f, 1f).coerceAtLeast(.05f)
-}
 
 /** 本地音乐里歌曲的顺序。 */
 enum class LocalSort { TITLE, ARTIST, ALBUM, ADDED, YEAR, DURATION }
@@ -136,6 +126,8 @@ data class LxScript(
     val musicKeys: Set<String> = emptySet(),
     val lyricKeys: Set<String> = emptySet(),
     val pictureKeys: Set<String> = emptySet(),
+    /** MusicFree 插件要用户填写的内容（userVariables）。 */
+    val variables: List<SourceVariable> = emptyList(),
 ) {
     val available get() = status == LxStatus.Ready && enabled
     val catalogFeatures get() = buildSet {
@@ -147,6 +139,9 @@ data class LxScript(
     val catalogCapable get() = available && type == SourceType.MUSICFREE &&
         ("search" in methods || "importMusicSheet" in methods || catalogFeatures.isNotEmpty())
 }
+/** 插件要用户填写的一项，如服务器地址。secret 为密码类，界面不明文显示。 */
+data class SourceVariable(val key: String, val name: String, val hint: String? = null, val secret: Boolean = false)
+
 sealed interface LxStatus {
     data object Loading : LxStatus
     data object Ready : LxStatus
@@ -274,11 +269,14 @@ data class HomeFeed(
 data class HotSearch(val word: String, val label: String?, val score: Long)      // label: “热”“新” 或 null
 enum class SearchType { TRACK, PLAYLIST, ARTIST, ALBUM }
 sealed interface SearchHit {
-    data class T(val track: Track) : SearchHit
+    data class T(val track: Track, val line: FoundLine? = null) : SearchHit   // line：按歌词找到时，命中的那一句
     data class P(val playlist: PlaylistSummary) : SearchHit
     data class Ar(val artist: ArtistRef, val avatarUrl: String?) : SearchHit
     data class Al(val album: AlbumRef, val artists: List<ArtistRef>) : SearchHit
 }
+
+/** 含有所找的字的一句歌词，marks 是它们在 text 里的位置。 */
+data class FoundLine(val text: String, val marks: List<IntRange>)
 
 // ---------- 歌词 ----------
 data class LyricWord(val startMs: Long, val durationMs: Long, val text: String)
@@ -289,6 +287,19 @@ data class Lyrics(
     val credits: List<String>,           // 作词、作曲等信息行，单独给，不放进 lines
     val isPureMusic: Boolean,
 )
+
+/** 换歌词时可选的一条：[source] 是渠道（平台名、插件 id、LX、LRCLIB），[song] 是它所属的歌。[lyrics] 为 null 时选中后再取。 */
+data class LyricOption(val source: String, val song: Track, val lyrics: Lyrics? = null) { val id get() = "$source/${song.id}" }
+/** 换歌词时找到的。[done] 之前还会有更多；全部渠道都没有回应时有 [error]。 */
+data class LyricSearch(val options: List<LyricOption>, val done: Boolean, val error: AppError? = null)
+/** 用户为一首歌选定的歌词。[id] 每换一次都不同（同一条除外），[name] 是歌名和歌手，或文件名。 */
+data class LyricChoice(val id: String, val source: String, val name: String)
+/** 用户对一首歌的歌词做的调整。[offsetMs] 为正时歌词延后，为负时提前；[choice] 为 null 时自动选择歌词。 */
+data class LyricTuning(val offsetMs: Long = 0, val choice: LyricChoice? = null)
+/** LyricChoice.source：从文件导入的歌词。 */
+const val LYRIC_FILE = "FILE"
+/** 时间偏移的上限（前后各）。 */
+const val MAX_LYRIC_OFFSET = 60_000L
 
 // ---------- 播放 ----------
 enum class RepeatMode { ALL, ONE, SHUFFLE }
@@ -416,7 +427,7 @@ data class AppSettings(
     val listeningRecord: Boolean = true,       // 在本机记录听歌时长
     val playWithOthers: Boolean = false,        // 与其他应用同时播放: neither pauses the other
     val usbExclusive: Boolean = false,          // USB 独占输出: the app drives the USB DAC itself
-    val speakerRate: Boolean = true,            // 扬声器播放优化: the app converts songs to the sampling rate the phone mixes at
+    val speakerRate: Boolean = true,            // 扬声器与蓝牙播放优化: the app converts songs to the sampling rate the phone mixes at
     val coverDustErosion: Boolean = false,    // false keeps the original stippled corona; true selects the 0.24.10 erosion effect.
     // v0.25.0：无边框封面的个性化、封面切换、墨韵律动悬浮窗
     val coverEdgeSoft: Float = 1f,            // 柔边宽度，.5..2

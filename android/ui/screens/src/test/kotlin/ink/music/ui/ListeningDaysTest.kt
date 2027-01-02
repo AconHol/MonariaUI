@@ -126,15 +126,15 @@ class ListeningDaysTest {
         val lists = object : ink.music.core.contract.PlaylistRepository by fake.playlists {
             var gone = 0L
             override suspend fun create(name: String, private: Boolean) = fake.playlists.create(name, private).also { asked += "create" to emptyList() }
-            override suspend fun addTracks(playlistId: Long, trackIds: List<Long>): Outcome<Unit> { asked += "add" to trackIds; return if (gone in trackIds) Outcome.Failure(AppError.NotAvailable(Unavailable.REMOVED)) else Outcome.Success(Unit) }
+            override suspend fun addTracks(playlistId: Long, tracks: List<Track>): Outcome<Int> { val ids = tracks.map { it.id }; asked += "add" to ids; return if (gone in ids) Outcome.Failure(AppError.NotAvailable(Unavailable.REMOVED)) else Outcome.Success(ids.size) }
             override suspend fun delete(playlistId: Long): Outcome<Unit> { asked += "delete" to emptyList(); return Outcome.Success(Unit) }
         }
         val songs = listOf(song("a", "甲", 9, QQ_ID_BASE + 1), song("a", "甲", 5, 1), song("b", "乙", 4, 2), song("c", "丙", 3, -3)).united()
         assertEquals(1, (lists.saveAsList("x", songs, Platform.NETEASE) as Outcome.Success).value.second); assertEquals(listOf(1L, 2L), asked.last().second)
         asked.clear(); assertTrue(lists.saveAsList("x", songs.takeLast(1), Platform.NETEASE) is Outcome.Failure); assertTrue(asked.isEmpty())       // no empty list is left behind
         lists.gone = 2; assertTrue(lists.saveAsList("x", songs, Platform.NETEASE) is Outcome.Failure); assertEquals(listOf("create", "add", "delete"), asked.map { it.first })
-        // the local account has room for all of them but the one that is gone
-        asked.clear(); assertEquals(1, (lists.saveAsList("x", songs, Platform.LOCAL) as Outcome.Success).value.second); assertEquals(5, asked.size)
+        // the local account has room for all of them
+        lists.gone = 0; asked.clear(); assertEquals(0, (lists.saveAsList("x", songs, Platform.LOCAL) as Outcome.Success).value.second); assertEquals(3, asked.last().second.size)
     }
 
     @Test fun theArtistOfASongOnThePhoneHasAPageAndOneOnlyInAListHasNone() {

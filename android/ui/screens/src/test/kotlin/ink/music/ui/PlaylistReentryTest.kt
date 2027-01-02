@@ -38,7 +38,7 @@ import org.robolectric.shadows.ShadowChoreographer
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w450dp-h900dp-xhdpi")
+@Config(application = WakingApplication::class, sdk = [35], qualifiers = "w450dp-h900dp-xhdpi")
 @OptIn(InternalComposeUiApi::class)
 class PlaylistReentryTest {
     private fun root(view: View): ViewRootForTest? {

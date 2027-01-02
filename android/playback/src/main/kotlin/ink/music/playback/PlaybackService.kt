@@ -25,6 +25,7 @@ import ink.music.core.contract.AuthRepository
 import ink.music.core.contract.DiscoverRepository
 import ink.music.core.contract.LyricsRepository
 import ink.music.core.contract.SettingsRepository
+import ink.music.core.contract.offsetOf
 import ink.music.core.contract.UserRepository
 import ink.music.core.model.*
 import ink.music.data.repo.encodeAppError
@@ -111,12 +112,18 @@ class PlaybackService : MediaSessionService() {
     private var lyricTrack: Long? = null
     private var lyricOrder: List<LyricSource> = LyricSource.entries
     private var lyricLines: List<LyricLine> = emptyList()
+    private var lyricChoice: LyricChoice? = null
     private var lyricJob: Job? = null
-    private var gains: Map<Long, LocalInfo> = emptyMap()
+    private var lyricClock: Job? = null
+    private lateinit var levels: Levelling
 
     override fun onCreate() {
         super.onCreate()
-        val sources = TrackSourceFactory(resolver, scope) { id, audio ->
+        val scout = LoudnessScout(this, scope, resolver::near, resolver::length, { id, whole -> near(id) && levels.wants(id, whole) }, { player.isLoading && player.totalBufferedDuration < 10_000 }) { id, loudness -> levels.found(id, loudness) }
+        levels = Levelling(java.io.File(noBackupFilesDir, "loudness"), backend, scout::ask)
+        val sources = TrackSourceFactory(resolver, scope) { item, audio ->
+            val id = item.mediaId
+            item.track()?.let { levels.about(id, it, audio) }
             scope.launch {
                 if (audio.version == null) resolvedVersions.remove(id) else resolvedVersions[id] = audio.version
                 qualityByItem[id] = Playing(audio.quality, audio.lxSource, audio.file)
@@ -125,7 +132,7 @@ class PlaybackService : MediaSessionService() {
         }
         val main = Handler(Looper.getMainLooper())
         val dac = UsbOutput({ from, event -> main.post { usb.on(from, event) } })
-        player = ExoPlayer.Builder(this, PulseRenderersFactory(this, dac, SystemRate(this) { settings.settings.value.speakerRate }), sources).setUseLazyPreparation(true).build().apply {
+        player = ExoPlayer.Builder(this, PulseRenderersFactory(this, dac, levels, SystemRate(this) { settings.settings.value.speakerRate }), sources).setUseLazyPreparation(true).build().apply {
             setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, !settings.settings.value.playWithOthers)
             setHandleAudioBecomingNoisy(true)
             setLoop(RepeatMode.ALL)
@@ -176,15 +183,10 @@ class PlaybackService : MediaSessionService() {
         sleepDetector = SleepDetector(this, onVerdictChanged = ::publish) { autoClose(); publish() }
         backend.launch { for (stretch in stretches) record.save(stretch) }
         scope.launch { settings.settings.collect(::applySettings) }
-        scope.launch {
-            // Current lyric line for the notification / lock screen.
-            while (isActive) {
-                delay(300)
-                if (notificationLyrics) showLyric() else sessionPlayer.setLyric(null)
-            }
-        }
+        scope.launch { settings.covers.pictures.collect(sessionPlayer::setCovers) }
+        scope.launch { lyricsRepository.tunings.collect { followLyric() } }
         scope.launch { user.likedIds.collect { updateMediaButtons() } }
-        scope.launch { local.state.collect { state -> if (state is LocalState.Ready) { gains = state.info; applyGain() } } }
+        scope.launch { local.state.collect { state -> if (state is LocalState.Ready) levels.tags = state.info } }
         scope.launch {
             while (isActive) {
                 delay(1_000)
@@ -212,6 +214,21 @@ class PlaybackService : MediaSessionService() {
         super.onUpdateNotification(session, startInForegroundRequired || (persistent && player.mediaItemCount > 0))
     }
 
+    /** The current line for the notification and lock screen. At rest it changes only with the song or the place in it. */
+    private fun followLyric() {
+        lyricClock?.cancel()
+        if (!notificationLyrics) {
+            sessionPlayer.setLyric(null)
+            return
+        }
+        lyricClock = scope.launch {
+            do {
+                delay(300)
+                showLyric()
+            } while (player.isPlaying)
+        }
+    }
+
     private fun showLyric() {
         val track = player.currentMediaItem?.track()
         if (track == null) {
@@ -221,17 +238,24 @@ class PlaybackService : MediaSessionService() {
             sessionPlayer.setLyric(null)
             return
         }
-        if (track.id != lyricTrack) {
+        val choice = lyricsRepository.tunings.value[track.id]?.choice
+        if (track.id != lyricTrack || choice != lyricChoice) {
+            // (other lyrics for the same song: the ones before stay until they are here)
+            if (track.id != lyricTrack) {
+                lyricLines = emptyList()
+                sessionPlayer.setLyric(null)
+            }
             lyricTrack = track.id
-            lyricLines = emptyList()
-            sessionPlayer.setLyric(null)
+            lyricChoice = choice
             lyricJob?.cancel()
             lyricJob = scope.launch {
                 lyricsRepository.cachedLyrics(track.id)?.let { lyricLines = it.value.lines }
+                if (notificationLyrics) showLyric()
                 (lyricsRepository.lyrics(track) as? Outcome.Success)?.let { lyricLines = it.value.lines }
+                if (notificationLyrics) showLyric()
             }
         }
-        val position = player.currentPosition
+        val position = player.currentPosition - lyricsRepository.offsetOf(track.id)
         val line = lyricLines.lastOrNull { it.startMs <= position }?.text?.takeIf(String::isNotBlank)
         sessionPlayer.setLyric(line)
     }
@@ -254,20 +278,19 @@ class PlaybackService : MediaSessionService() {
         applySettings(settings.settings.value)
     }
 
-    /** 回放增益: a local song's own figure; everything else plays as it is. */
-    private fun applyGain() {
-        val volume = player.currentMediaItem?.track()?.id?.let { gains[it]?.gain }.volume(settings.settings.value.gainMode)
-        if (player.volume != volume) player.volume = volume
-    }
+    /** The song that plays, or the one after it. */
+    private fun near(id: String): Boolean = id == player.currentMediaItem?.mediaId ||
+        player.nextMediaItemIndex.let { it != C.INDEX_UNSET && player.getMediaItemAt(it).mediaId == id }
 
     private fun applySettings(config: AppSettings) {
-        applyGain()
+        levels.mode = config.gainMode
         player.setHandleAudioBecomingNoisy(config.pauseOnUnplug)
         if (withOthers != config.playWithOthers) {
             withOthers = config.playWithOthers
             // without the focus nothing pauses this music for another app, nor another app for this music
             player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, !withOthers)
         }
+        val lyricsChanged = notificationLyrics != config.lockscreenLyrics || lyricOrder != config.enabledLyricSources
         notificationLyrics = config.lockscreenLyrics
         if (lyricOrder != config.enabledLyricSources) {
             lyricOrder = config.enabledLyricSources
@@ -276,6 +299,7 @@ class PlaybackService : MediaSessionService() {
             lyricLines = emptyList()
             sessionPlayer.setLyric(null)
         }
+        if (lyricsChanged) followLyric()
         heard.on = config.listeningRecord
         if (persistent != config.persistentNotification) {
             persistent = config.persistentNotification
@@ -530,7 +554,6 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            applyGain()
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) mediaItem?.track()?.let { resolver.versions.playing(it.id) }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) noted = null
         }
@@ -554,6 +577,10 @@ class PlaybackService : MediaSessionService() {
                     item.track()?.let { scope.launch { history.record(authUid(), it) } }
                 }
             }
+            if (notificationLyrics && events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY)) followLyric()
+            // (trying again: should that fail as well, it is news)
+            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState != Player.STATE_IDLE && error == AppError.Offline) error = null
             if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_READY) {
                 player.currentMediaItem?.mediaId?.let(failedItems::remove)
             }
@@ -583,14 +610,16 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlayerError(failure: PlaybackException) {
             val item = player.currentMediaItem
+            if (item != null && generateSequence(failure.cause) { it.cause }.any { it is CacheGone }) {
+                again(item)
+                return
+            }
             val version = resolvedVersions.remove(item?.mediaId)
             val song = item?.track()
-            if (version != null && song != null && resolver.versions.reject(song.id,version.source,version.song.id)) {
-                val index = player.currentMediaItemIndex
-                val pos = player.currentPosition
-                player.replaceMediaItem(index,item)
-                player.seekTo(index,pos)
-                player.prepare()
+            val passing = failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            if (version != null && song != null && resolver.versions.reject(song.id,version.source,version.song.id,passing)) {
+                again(item)
                 return
             }
             if (failure.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED && item != null) {
@@ -627,6 +656,15 @@ class PlaybackService : MediaSessionService() {
             }
             player.pause()
         }
+    }
+
+    /** Looks for the song's audio anew and goes on where it was. */
+    private fun again(item: MediaItem) {
+        val index = player.currentMediaItemIndex
+        val pos = player.currentPosition
+        player.replaceMediaItem(index,item)
+        player.seekTo(index,pos)
+        player.prepare()
     }
 
     private fun updateSleep(deadline: Long?) {

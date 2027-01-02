@@ -12,8 +12,8 @@ android {
         applicationId = "ink.music.local"
         minSdk = 26
         targetSdk = 37
-        versionCode = 92
-        versionName = "0.30.1"
+        versionCode = 93
+        versionName = "0.31.0"
         // no phone or tablet runs a 32-bit x86 Android
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

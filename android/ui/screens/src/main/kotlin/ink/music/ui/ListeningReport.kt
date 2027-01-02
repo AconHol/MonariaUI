@@ -44,7 +44,7 @@ internal fun ReportSheet(period: Period, onClose: () -> Unit) {
     val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val ctx = LocalContext.current
     val picture by produceState<Bitmap?>(null, period, ink.theme, p, ink.lcdColor, Lang.en) {
         val slip = Slip.of(period, b.record.moments(period.first, period.last).first(), b.record.songs(period.first, period.last).first())
-        val cover = withTimeoutOrNull(3_000) { loadCardCover(ctx, slip.songs.firstOrNull()?.track?.album?.coverUrl) }
+        val cover = withTimeoutOrNull(3_000) { loadCardCover(ctx, slip.songs.firstOrNull()?.track?.cover) }
         value = withContext(Counting) { reportPicture(ctx, ink, slip, cover) }
     }
     val on = remember(period) { Animatable(if (ink.instant) 1f else 0f) }

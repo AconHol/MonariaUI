@@ -132,8 +132,8 @@ internal fun rememberArtTrack(t: Track, size: Dp, kind: ArtKind = ArtKind.PICTUR
     val px = with(LocalDensity.current) { size.roundToPx() }
     val shown = remember { arrayOf(t) }
     var waited by remember { mutableStateOf<String?>(null) }
-    val url = t.album.coverUrl
-    val ready = url == null || url == waited || shown[0].album.coverUrl?.let(::revealKey) == revealKey(url) ||
+    val url = t.cover
+    val ready = url == null || url == waited || shown[0].cover?.let(::revealKey) == revealKey(url) ||
         url.startsWith("sample://") && kind == ArtKind.PICTURE || PlayerArt.kind(kind, url, px) != null
     if (ready) shown[0] = t
     LaunchedEffect(url, kind, px) {
@@ -152,8 +152,8 @@ internal fun KeepPlayerArt(settings: AppSettings, width: Dp) {
     val density = LocalDensity.current
     val st by LocalBackend.current.playback.state.collectAsStateWithLifecycle()
     val kind = settings.artKind(ink.isA)
-    val now = st.current?.album?.coverUrl
-    val next = (st.upNext?.firstOrNull() ?: (st.index + 1)).let(st.queue::getOrNull)?.album?.coverUrl
+    val now = st.current?.cover
+    val next = (st.upNext?.firstOrNull() ?: (st.index + 1)).let(st.queue::getOrNull)?.cover
     // (the framed cover's own size on a phone, see PlayerPage)
     val px = with(density) { minOf(width - 80.dp, 300.dp).roundToPx() }
     LaunchedEffect(now, next, kind, px) {

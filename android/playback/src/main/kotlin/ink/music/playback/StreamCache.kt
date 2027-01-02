@@ -5,17 +5,21 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.*
 import dagger.hilt.android.qualifiers.ApplicationContext
 import ink.music.data.repo.BackendScope
 import ink.music.data.repo.SettingsStorage
 import ink.music.data.repo.StreamCacheControl
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.TreeSet
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -23,11 +27,10 @@ import kotlinx.coroutines.withContext
 
 @Singleton
 @OptIn(UnstableApi::class)
-internal class StreamCache @Inject constructor(
-    @ApplicationContext context: Context,
-    settings: SettingsStorage,
-    @BackendScope scope: CoroutineScope,
-) : StreamCacheControl {
+internal class StreamCache(context: Context, limitMb: Flow<Int>, scope: CoroutineScope) : StreamCacheControl {
+    @Inject constructor(@ApplicationContext context: Context, settings: SettingsStorage, @BackendScope scope: CoroutineScope) :
+        this(context, settings.flow.map { it.cacheLimitMb }, scope)
+
     private val evictor = AdjustableCacheEvictor()
     private val instance = lazy {
         SimpleCache(File(context.cacheDir, "audio_streams"), evictor, StandaloneDatabaseProvider(context))
@@ -35,7 +38,7 @@ internal class StreamCache @Inject constructor(
 
     init {
         scope.launch {
-            settings.flow.map { it.cacheLimitMb }.distinctUntilChanged().collect { limit ->
+            limitMb.distinctUntilChanged().collect { limit ->
                 evictor.limit = limit.coerceAtLeast(0).toLong() * 1024 * 1024
                 if (instance.isInitialized()) synchronized(instance.value) { evictor.trim(instance.value) }
             }
@@ -49,11 +52,16 @@ internal class StreamCache @Inject constructor(
         return cache
     }
 
+    /** For a song kept whole: what is in the cache and nothing else, for there is no address behind it. */
+    fun kept(): DataSource.Factory = wrap({ Nowhere }, false)
+
     fun complete(key: String): Boolean {
-        val cache = instance.value
-        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-        return length > 0 && cache.isCached(key, 0, length)
+        val length = length(key)
+        return length > 0 && instance.value.isCached(key, 0, length)
     }
+
+    /** Of the whole song, as the server said, -1 if it has not yet. */
+    fun length(key: String): Long = ContentMetadata.getContentLength(instance.value.getContentMetadata(key))
 
     override suspend fun sizeBytes(): Long = withContext(Dispatchers.IO) { instance.value.cacheSpace }
 
@@ -63,6 +71,18 @@ internal class StreamCache @Inject constructor(
             synchronized(cache) { cache.keys.forEach(cache::removeResource) }
         }
     }
+}
+
+/** What was kept of a song went while it played: the cache was cleared, or made room. (Of this kind, as the player asks for no missing file twice.) */
+internal class CacheGone : FileNotFoundException()
+
+@OptIn(UnstableApi::class)
+private object Nowhere : DataSource {
+    override fun addTransferListener(transferListener: TransferListener) = Unit
+    override fun open(dataSpec: DataSpec): Long = throw CacheGone()
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = throw CacheGone()
+    override fun getUri() = null
+    override fun close() = Unit
 }
 
 @OptIn(UnstableApi::class)

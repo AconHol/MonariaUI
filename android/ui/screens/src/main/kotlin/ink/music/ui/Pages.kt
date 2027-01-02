@@ -73,16 +73,14 @@ fun SectionHead(n: Int, title: String, right: String? = null, refreshTitle: Bool
 }
 
 @Composable
-fun TrackRow(t: Track, index: Int, playing: Boolean, liked: Boolean, onPlay: () -> Unit, onLike: () -> Unit, thumb: Boolean = false) {
+fun TrackRow(t: Track, index: Int, playing: Boolean, liked: Boolean, onPlay: () -> Unit, onLike: () -> Unit, thumb: Boolean = false, line: FoundLine? = null) {
     val ink = LocalInk.current; val p = ink.palette
     val inv = playing && !ink.isA
     val fg = if (inv) p.bg else p.fg; val mu = if (inv) p.bg.copy(alpha = .75f) else p.mu
-    val nav = LocalNav.current
-    Row(Modifier.fillMaxWidth().height(52.dp).background(if (inv) p.fg else Color.Transparent)
-        .rule(if (ink.isA) p.ln else p.fa, dotted = ink.isA || ink.isC).tapHold(onPlay) { nav.menuTrack = t }.padding(horizontal = if (inv) 10.dp else 0.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    val nav = LocalNav.current; val pick = LocalPick.current
+    val cells: @Composable (Modifier) -> Unit = { place -> Row(place, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(if (thumb) 40.dp else 26.dp), contentAlignment = Alignment.Center) {
-            if (thumb) Cover(t.album.coverUrl, 40.dp)
+            if (thumb) Cover(t.cover, 40.dp)
             // number -> ♪ when it starts playing: refreshed in place like every other change
             else Refresh(playing) { pl -> Txt(if (pl) "♪" else (index + 1).toString().padStart(2, '0'), 12.sp, color = mu, family = if (ink.isA) InkFonts.serif else InkFonts.pixel) }
         }
@@ -99,11 +97,55 @@ fun TrackRow(t: Track, index: Int, playing: Boolean, liked: Boolean, onPlay: () 
             }
         }
         if (ink.isD) Txt(fmt(t.durationMs), 9.sp, color = mu, family = InkFonts.pixel, modifier = Modifier.padding(horizontal = 4.dp))
-        if (ownTrack(t)) Box(Modifier.size(32.dp, 40.dp).tap(onLike), contentAlignment = Alignment.Center) {
-            Refresh(liked) { Icon(Ic.heart, size = 18.dp, color = if (it) fg else mu, style = if (it) IcStyle.LineFill else IcStyle.Line) }
-        } else Spacer(Modifier.width(32.dp))
-        Box(Modifier.size(24.dp, 40.dp).tap { nav.menuTrack = t }, contentAlignment = Alignment.Center) { Icon(Ic.more, size = 18.dp, color = mu, weight = 2.8f) }
+        PickEnd(pick, t.id, 56.dp, fg, if (inv) p.fg else p.bg, mu) {
+            if (ownTrack(t)) Box(Modifier.size(32.dp, 40.dp).tap(onLike), contentAlignment = Alignment.Center) {
+                Refresh(liked) { Icon(Ic.heart, size = 18.dp, color = if (it) fg else mu, style = if (it) IcStyle.LineFill else IcStyle.Line) }
+            } else Spacer(Modifier.width(32.dp))
+            Box(Modifier.size(24.dp, 40.dp).tap { nav.menuTrack = t }, contentAlignment = Alignment.Center) { Icon(Ic.more, size = 18.dp, color = mu, weight = 2.8f) }
+        }
+    } }
+    val look = Modifier.background(if (inv) p.fg else Color.Transparent)
+        .rule(if (ink.isA) p.ln else p.fa, dotted = ink.isA || ink.isC).pickTap(pick, t.id, onPlay) { nav.menuTrack = t }.padding(horizontal = if (inv) 10.dp else 0.dp)
+    if (line == null) cells(Modifier.fillMaxWidth().height(52.dp).then(look))
+    else Column(Modifier.fillMaxWidth().then(look)) {
+        cells(Modifier.fillMaxWidth().height(52.dp))
+        FoundWords(line, fg, mu, Modifier.padding(start = if (thumb) 50.dp else 36.dp, bottom = 9.dp))
     }
+}
+
+/** The line of the lyrics a song was found by, the words that were looked for standing out. */
+@Composable
+private fun FoundWords(line: FoundLine, fg: Color, mu: Color, modifier: Modifier) {
+    val parts = remember(line) { line.excerpt() }
+    Row(modifier.fillMaxWidth()) {
+        parts.forEachIndexed { i, (text, found) ->
+            Txt(text, 12.sp, weight = if (found) FontWeight.Bold else FontWeight.Normal, color = if (found) fg else mu,
+                modifier = if (i == parts.lastIndex) Modifier.weight(1f, fill = false) else Modifier)
+        }
+    }
+}
+
+/** The line in parts, true for those that were looked for. Where they are far into a long line it begins shortly before them. */
+internal fun FoundLine.excerpt(): List<Pair<String, Boolean>> {
+    fun Char.room() = if (code >= 0x1100) 2 else 1
+    fun room(part: CharSequence) = part.sumOf { it.room() }
+    val first = marks.firstOrNull() ?: return listOf(text to false)
+    var from = 0
+    if (room(text) > 40 && room(text.take(first.last + 1)) > 34) {
+        from = first.first
+        var left = 12
+        while (from > 0 && left > 0) left -= text[--from].room()
+        // (a word is not cut in two)
+        while (from in 1 until first.first && text[from - 1].let { it.code < 0x1100 && !it.isWhitespace() }) from++
+    }
+    val parts = ArrayList<Pair<String, Boolean>>()
+    var at = from
+    fun part(end: Int, found: Boolean) { if (end > at) parts += text.substring(at, end) to found; at = maxOf(at, end) }
+    for (mark in marks) { part(mark.first, false); part(mark.last + 1, true) }
+    part(text.length, false)
+    // (a space at the edge of a part keeps its width)
+    fun String.kept() = replaceFirst(Regex("^\\s"), "\u00A0").replaceFirst(Regex("\\s$"), "\u00A0")
+    return parts.mapIndexed { i, (part, found) -> (if (i == 0 && from > 0) "…" + part.trimStart() else part).let { if (parts.size > 1) it.kept() else it } to found }
 }
 
 /** The rows of a song list for [trackList]: songs taken out of it go the screen's way (see [rememberLeaving]). */
@@ -158,6 +200,7 @@ internal fun PageHeader(nav: Nav, title: String, sub: String? = null, big: Boole
             sub?.let { Txt(it, 10.sp, color = p.mu, family = ink.headFont) }
             Txt(title, if (big) 23.sp else 17.sp, weight = FontWeight.Bold, family = ink.headFont, modifier = Modifier.lyricScroll())
         }
+        PickToggle()
         actions()
     }
 }
@@ -173,19 +216,21 @@ private fun Modifier.drawDoubleRule(c: Color) = this.padding(end = 10.dp).drawBe
  * the next one (often still null: reading that one crashed the search tabs).
  */
 @Composable
-internal fun <T> Loading(o: Outcome<T>?, onRetry: (() -> Unit)? = null, content: @Composable (T) -> Unit) =
-    Loading(LoadDisplay(o), onRetry, content)
+internal fun <T> Loading(o: Outcome<T>?, onRetry: (() -> Unit)? = null, of: (T) -> Any? = { null }, content: @Composable (T) -> Unit) =
+    Loading(LoadDisplay(o), onRetry, of, content)
 
 @Composable
-private fun <T> Loading(display: LoadDisplay<T>, onRetry: (() -> Unit)? = null, content: @Composable (T) -> Unit) {
+private fun <T> Loading(display: LoadDisplay<T>, onRetry: (() -> Unit)? = null, of: (T) -> Any? = { null }, content: @Composable (T) -> Unit) {
     val ink = LocalInk.current; val p = ink.palette
     // loading -> content (or error) changes with the screen's small-change physics instead of popping in
     // each side of the change draws its own outcome: the leaving "loading" used to be drawn as the new content too,
     // so the rows popped in and then went through the change a second time (heavy on pages full of covers)
     // (the size jumps to the larger of the two at once: growing from the loading mark's height pushed the rows below,
     // which arrive on their own, down the page over the whole change)
+    // ([of]: what the answer is to. One that comes before the change to "loading" has got anywhere would otherwise turn that
+    // change back: the new rows stood where the old were at once, went, and came)
     Refresh(display, contentKey = {
-        when (it.outcome) { null -> if (it.checkingCache) -1 else 0; is Outcome.Failure -> 1; is Outcome.Success -> 2 }
+        when (val o = it.outcome) { null -> if (it.checkingCache) -1 else 0; is Outcome.Failure -> 1; is Outcome.Success -> 2 to of(o.value) }
     }, animateSize = false) { phase -> when (val o = phase.outcome) {
         // The page host only waits for this local probe. No loading UI is painted until it misses.
         null -> if (phase.checkingCache) Unit
@@ -328,7 +373,7 @@ fun HomePage(nav: Nav) {
                         Loading(charts) { lists ->
                             Column {
                                 lists.take(3).forEach { pl ->
-                                    EntityRow(pl.coverUrl, pl.name, pl.description ?: if (pl.trackCount > 0) txf("%d 首", pl.trackCount) else pl.creatorName) {
+                                    EntityRow(pl.cover, pl.name, pl.description ?: if (pl.trackCount > 0) txf("%d 首", pl.trackCount) else pl.creatorName) {
                                         nav.go(Route.Playlist(pl.id, pl.name))
                                     }
                                 }
@@ -353,14 +398,14 @@ private fun PlaylistGrid(nav: Nav, list: List<PlaylistSummary>, limit: Int = 6) 
     val ink = LocalInk.current
     if (ink.isD) Row(Modifier.padding(bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // four equal columns that always fit the panel (fixed 76 dp covers ran past its edge on narrow phones)
-        list.take(4).forEach { pl -> Column(Modifier.weight(1f).tap { nav.go(Route.Playlist(pl.id, pl.name)) }) { BoxWithConstraints { Cover(pl.coverUrl, maxWidth) }; Txt(pl.name, 11.sp, modifier = Modifier.padding(top = 4.dp)) } }
+        list.take(4).forEach { pl -> Column(Modifier.weight(1f).tap { nav.go(Route.Playlist(pl.id, pl.name)) }) { BoxWithConstraints { Cover(pl.cover, maxWidth) }; Txt(pl.name, 11.sp, modifier = Modifier.padding(top = 4.dp)) } }
         repeat(4 - list.take(4).size) { Spacer(Modifier.weight(1f)) }
     } else Column(Modifier.padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         list.take(limit).chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { pl ->
                     Column(Modifier.weight(1f).tap { nav.go(Route.Playlist(pl.id, pl.name)) }) {
-                        BoxWithConstraints { Cover(pl.coverUrl, maxWidth) }
+                        BoxWithConstraints { Cover(pl.cover, maxWidth) }
                         Txt(pl.name, 11.5.sp, modifier = Modifier.padding(top = 5.dp), family = ink.headFont, maxLines = 2)
                     }
                 }
@@ -441,7 +486,7 @@ private fun TilesC(nav: Nav, rec: Outcome<List<PlaylistSummary>>?) {
                 } },
                 // the other face: today's first song, its cover filling the tile with the name on a tag
                 back = firstDaily?.let { t -> { BoxWithConstraints(Modifier.fillMaxSize()) {
-                    Cover(t.album.coverUrl, maxOf(maxWidth, maxHeight), Modifier.align(Alignment.Center))
+                    Cover(t.cover, maxOf(maxWidth, maxHeight), Modifier.align(Alignment.Center))
                     Box(Modifier.align(Alignment.BottomStart).background(p.fg).padding(horizontal = 5.dp, vertical = 1.dp)) { Txt(t.name, 11.sp, color = p.bg) }
                 } } })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -461,7 +506,7 @@ private fun TilesC(nav: Nav, rec: Outcome<List<PlaylistSummary>>?) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { pl ->
                     BoxWithConstraints(Modifier.weight(1f).tap { nav.go(Route.Playlist(pl.id, pl.name)) }) {
-                        Cover(pl.coverUrl, maxWidth)
+                        Cover(pl.cover, maxWidth)
                         Box(Modifier.align(Alignment.BottomStart).background(p.fg).padding(horizontal = 5.dp, vertical = 1.dp)) { Txt(pl.name, 11.sp, color = p.bg) }
                     }
                 }
@@ -527,6 +572,7 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val detail = (data as? Outcome.Success)?.value
     var removed by remember(r.id) { mutableStateOf(emptySet<Long>()) }
+    val mine by produceState(false, detail?.summary, b) { value = detail?.summary?.let { s -> s.kind == PlaylistKind.NORMAL && (s.isMine || (b.user.cachedMyPlaylists()?.value ?: (b.user.myPlaylists() as? Outcome.Success)?.value).orEmpty().any { it.id == s.id && it.isMine }) } == true }
     LaunchedEffect(nav.removedFromList, detail?.summary?.id) {
         val event = nav.removedFromList
         if (event != null && detail?.summary?.id == event.first) {
@@ -538,7 +584,11 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
     val tracks = remember(detail,removed,sort) { detail?.tracks.orEmpty().filterNot { it.id in removed }.inOrder(sort) }
     val shownNow = remember(tracks, filter) { filterTracks(tracks, filter) }
     val plRows = rememberTrackRows(shownNow, group = sort to filter)
-    Box(Modifier.fillMaxSize()) {
+    PickPage(tracks, shownNow, of = r.id, acts = if (mine && Feature.EDIT_PLAYLISTS in features()) listOf(PickAct(Ic.trash, tx("移除"), sure = tx("确认移除")) { songs ->
+        run {
+            b.playlists.removeTracks(r.id, songs.map(Track::id)).said { clearMemo(); removed = removed + songs.map(Track::id); txf("已从歌单移除 %d 首", songs.size) }
+        }
+    }) else emptyList()) {
     InkLazyColumn(Modifier.fillMaxSize().pageSwap(swap), state = listState, contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("歌单")) }
         item {
@@ -547,14 +597,16 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
                 val ctx = QueueContext(if (s.kind == PlaylistKind.DAILY) QueueContext.Type.DAILY else if (s.kind == PlaylistKind.LIKED) QueueContext.Type.LIKED else QueueContext.Type.PLAYLIST, s.id, s.name)
                 Column {
                     Row(Modifier.padding(top = 4.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (s.coverUrl != null) Cover(s.coverUrl, 104.dp, saveable = true) else Box(Modifier.size(104.dp).background(p.fg), contentAlignment = Alignment.Center) {
+                        Refresh(!s.heart && (s.cover != null || s.kind != PlaylistKind.DAILY)) { picture -> if (picture) Cover(s.cover, 104.dp, saveable = true) else Box(Modifier.size(104.dp).background(p.fg), contentAlignment = Alignment.Center) {
                             if (s.kind == PlaylistKind.LIKED) Icon(Ic.heart, size = 44.dp, color = p.bg, style = IcStyle.Fill) else Txt(java.time.LocalDate.now().dayOfMonth.toString(), 34.sp, weight = FontWeight.Bold, color = p.bg)
-                        }
-                        Column {
+                        } }
+                        Column(Modifier.weight(1f)) {
                             Txt(s.name, 17.sp, weight = FontWeight.Bold, family = ink.headFont, maxLines = 2)
                             Txt(s.creatorName, 12.sp, modifier = Modifier.padding(vertical = 6.dp))
                             s.description?.let { Txt(it, 11.sp, color = p.mu, maxLines = 3) }
                         }
+                        val options = txf("歌单封面：%s", s.name)
+                        if (s.kind != PlaylistKind.DAILY) Box(Modifier.size(38.dp).semantics { contentDescription = options }.tap { nav.coverList = s }, contentAlignment = Alignment.Center) { Icon(Ic.more, size = 18.dp, color = p.mu) }
                     }
                     Row(Modifier.fillMaxWidth().rule(p.ln).padding(vertical = 6.dp).tap { if (tracks.isNotEmpty()) { b.playback.play(tracks, 0, ctx); nav.go(Route.Player) } },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -598,7 +650,7 @@ fun PlaylistPage(nav: Nav, r: Route.Playlist) {
                 cachedArrivalMs = display.cachedArrival?.atMs)
             if (filter.isNotBlank() && shownNow.isEmpty()) item { NoMatch(filter) }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { PickRoom() }
     }
     LocateCurrent(listState, shownNow, playingId)
     }
@@ -621,18 +673,18 @@ fun NoMatch(q: String) {
 
 /** "Find in this playlist": filters by title, artist or album while typing. */
 @Composable
-fun FilterField(q: String, autoFocus: Boolean = false, onChange: (String) -> Unit) {
+fun FilterField(q: String, autoFocus: Boolean = false, hint: String = tx("在列表里找"), onSearch: (() -> Unit)? = null, onChange: (String) -> Unit) {
     val ink = LocalInk.current; val p = ink.palette
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(autoFocus) { if (autoFocus) runCatching { focus.requestFocus() } }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).border(1.dp, p.ln).padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Ic.search, size = 15.dp, color = p.mu); Spacer(Modifier.width(8.dp))
+        Box(if (onSearch != null) Modifier.tap(onSearch) else Modifier) { Icon(Ic.search, size = 15.dp, color = p.mu) }; Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f)) {
-            if (q.isEmpty()) Txt(tx("在列表里找"), 12.sp, color = p.mu)
+            if (q.isEmpty()) Txt(hint, 12.sp, color = p.mu)
             val hide = rememberHideKeyboard()
             BasicTextField(q, onChange, singleLine = true, textStyle = fieldStyle(12.sp), cursorBrush = SolidColor(p.fg), modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { hide() }))
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = if (onSearch != null) androidx.compose.ui.text.input.ImeAction.Search else androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { hide() }, onSearch = { onSearch?.invoke() }))
         }
         if (q.isNotEmpty()) Box(Modifier.size(22.dp).tap { onChange("") }, contentAlignment = Alignment.Center) { Icon(Ic.close, size = 13.dp, color = p.mu) }
     }
@@ -640,7 +692,7 @@ fun FilterField(q: String, autoFocus: Boolean = false, onChange: (String) -> Uni
 
 // ---------- search ----------
 /** A request identity includes a generation so a rapid A → B → A never exposes A's previous rows. */
-internal data class SearchRequest(val query: String, val type: SearchType, val generation: Int, val source: String? = null)
+internal data class SearchRequest(val query: String, /** Null: in the lyrics that are on the device. */ val type: SearchType?, val generation: Int, val source: String? = null)
 
 internal class SearchRows(
     val request: SearchRequest,
@@ -665,6 +717,9 @@ internal class SearchRows(
         return SearchRows(request, hits + page.items, continuation, seenCursors, hits.size)
     }
 }
+
+private suspend fun ink.music.core.contract.SearchRepository.find(request: SearchRequest, next: String? = null): Outcome<Page<SearchHit>> =
+    request.type?.let { search(request.query, it, next, request.source) } ?: lyrics(request.query, next)
 
 private fun SearchHit.searchKey(): Pair<SearchType, Long> = when (this) {
     is SearchHit.T -> SearchType.TRACK to track.id
@@ -705,7 +760,7 @@ fun SearchPage(nav: Nav) {
     val hotRows = rememberLeaving(hotTail) { it.word }
     val playingId = rememberPlayingIdState()
     val liked by b.user.likedIds.collectAsStateWithLifecycle()
-    var type by rememberSaveable { mutableStateOf(SearchType.TRACK) }
+    var type by rememberSaveable { mutableStateOf<SearchType?>(SearchType.TRACK) }
     // Typing shows suggestions (debounced); the search itself runs on Enter, a suggestion, history or a hot word.
     var committed by rememberSaveable { mutableStateOf("") }
     var generation by rememberSaveable { mutableIntStateOf(0) }
@@ -729,8 +784,8 @@ fun SearchPage(nav: Nav) {
     val activeRequest by rememberUpdatedState(request)
     val activeQuery by rememberUpdatedState(q.trim())
     val response by load(request) {
-        if (request.query.isBlank() || provider == null) Outcome.Success(SearchRows(request, emptyList()))
-        else when (val result = search.search(request.query, request.type, source = request.source)) {
+        if (request.query.isBlank() || provider == null && request.type != null) Outcome.Success(SearchRows(request, emptyList()))
+        else when (val result = search.find(request)) {
             is Outcome.Failure -> result
             is Outcome.Success -> Outcome.Success(SearchRows(request, result.value.items, result.value.next))
         }
@@ -770,7 +825,7 @@ fun SearchPage(nav: Nav) {
         loadingMore = true
         try {
             when (val result = withContext(Dispatchers.Default) {
-                when (val nextPage = b.search.search(request.query, request.type, cursor, request.source)) {
+                when (val nextPage = b.search.find(request, cursor)) {
                     is Outcome.Success -> Outcome.Success(current.append(cursor, nextPage.value))
                     is Outcome.Failure -> nextPage
                 }
@@ -797,23 +852,24 @@ fun SearchPage(nav: Nav) {
                 is SearchHit.T -> {
                     val i = rows.trackIndices[index]
                     val playing = remember(playingId, h.track.id) { derivedStateOf { playingId.value == h.track.id } }
-                    TrackRow(h.track, i, playing.value, h.track.id in liked, thumb = true,
+                    TrackRow(h.track, i, playing.value, h.track.id in liked, thumb = true, line = h.line,
                         onPlay = { if (enabled) b.playback.play(rows.tracks, i, QueueContext(QueueContext.Type.SEARCH, null, tx("搜索结果"))) },
                         onLike = { if (enabled) scope.launch { b.user.setLiked(h.track.id, h.track.id !in liked) } })
                 }
-                is SearchHit.P -> EntityRow(h.playlist.coverUrl, h.playlist.name, txf("%d 首 · %s", h.playlist.trackCount, h.playlist.creatorName)) { if (enabled) nav.go(Route.Playlist(h.playlist.id, h.playlist.name)) }
+                is SearchHit.P -> EntityRow(h.playlist.cover, h.playlist.name, txf("%d 首 · %s", h.playlist.trackCount, h.playlist.creatorName)) { if (enabled) nav.go(Route.Playlist(h.playlist.id, h.playlist.name)) }
                 is SearchHit.Ar -> EntityRow(h.avatarUrl, h.artist.name, tx("歌手"), round = true) { if (enabled) nav.go(Route.Artist(h.artist.id, h.artist.name)) }
                 is SearchHit.Al -> EntityRow(h.album.coverUrl, h.album.name, h.artists.joinToString(" / ") { it.name }) { if (enabled) nav.go(Route.Album(h.album.id, h.album.name)) }
             }
         }
     }
+    PickPage(rows?.tracks.orEmpty().takeIf { searching }.orEmpty(), of = request) {
     InkLazyColumn(Modifier.fillMaxSize(), state = searchList, contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else pad, vertical = 10.dp)) {
         item(key = "search-field") {
             Row(Modifier.fillMaxWidth().height(if (ink.isC) 30.dp else 36.dp).border(if (ink.isC) 1.5.dp else 1.dp, if (ink.isC) p.fg else p.ln).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Ic.search, size = 16.dp, color = p.mu)
                 Box(Modifier.weight(1f)) {
-                    if (q.isEmpty()) Txt(tx("搜索歌曲、歌手、专辑"), 13.sp, color = p.mu)
+                    if (q.isEmpty()) Txt(tx("搜索歌曲、歌手、专辑、歌词"), 13.sp, color = p.mu)
                     BasicTextField(q, { if (it.isBlank()) { clear(); q = it } else q = it }, singleLine = true, textStyle = fieldStyle(13.sp), cursorBrush = SolidColor(p.fg), modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { submit(q) }))
@@ -882,7 +938,8 @@ fun SearchPage(nav: Nav) {
         } else {
             item(key = "search-types") {
                 Column {
-                    Refresh(sources) { options ->
+                    // (the lyrics on the device are the same for every source)
+                    Refresh(sources.takeIf { type != null }.orEmpty()) { options ->
                         if (options.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             options.forEach { option ->
@@ -901,22 +958,26 @@ fun SearchPage(nav: Nav) {
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().rule(p.fa).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    listOf(SearchType.TRACK to tx("单曲"), SearchType.PLAYLIST to tx("歌单"), SearchType.ARTIST to tx("歌手"), SearchType.ALBUM to tx("专辑")).forEach { (k, l) ->
+                    Row(Modifier.fillMaxWidth().rule(p.fa), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    listOf(SearchType.TRACK to tx("单曲"), SearchType.PLAYLIST to tx("歌单"), SearchType.ARTIST to tx("歌手"), SearchType.ALBUM to tx("专辑"), null to tx("歌词")).forEach { (k, l) ->
                         Column(Modifier.tap { if (type != k) { type = k; generation++; searchList.requestScrollToItem(0) } }) {
                             Txt(l, 13.sp, weight = if (type == k) FontWeight.SemiBold else FontWeight.Normal, color = if (type == k) p.fg else p.mu, modifier = Modifier.padding(vertical = 6.dp))
                             Box(Modifier.height(2.dp).width(26.dp).background(if (type == k) p.fg else Color.Transparent))
                         }
                     }
+                    }
+                    // (C has it in the title bar)
+                    if (!ink.isC) PickToggle(height = 32.dp)
                 }
                 }
             }
             // Keep the slot stable across tab switches, so the loader plays both its entrance and
             // its exit. This first-row transition does not snapshot or compose the whole list.
             item(key = "search-state") {
-                Loading(display, onRetry = { generation++ }) { answer ->
+                Loading(display, onRetry = { generation++ }, of = { it.request }) { answer ->
                     if (answer.hits.isEmpty()) Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                        Txt(if (provider == null) tx("没有可用的搜索来源") else txf("没有找到“%s”", answer.request.query), 13.sp, color = p.mu)
+                        Txt(if (provider == null && type != null) tx("没有可用的搜索来源") else txf("没有找到“%s”", answer.request.query), 13.sp, color = p.mu)
                     } else ResultRow(answer, 0)
                 }
             }
@@ -935,7 +996,7 @@ fun SearchPage(nav: Nav) {
                     rows.next == null && rows.hits.isNotEmpty() -> SearchFooter.End
                     else -> SearchFooter.Idle
                 }
-                item(key = "search-more") {
+                item(key = "search-more") { Column {
                     Refresh(footer, modifier = Modifier.fillMaxWidth(), animateSize = false) { state ->
                         when (state) {
                             SearchFooter.Idle -> Unit
@@ -952,9 +1013,11 @@ fun SearchPage(nav: Nav) {
                             }
                         }
                     }
-                }
+                    PickRoom(0.dp)
+                } }
             }
         }
+    }
     }
 }
 
@@ -1085,7 +1148,7 @@ fun LibraryPage(nav: Nav) {
             val fresh = remember { DataRefresh.recent(page) && !moving() }
             LeavingRow(r) { Appear(enabled = fresh || result?.first == pl.id, stagger = true) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp).tap { if (!r.leaving) nav.go(Route.Playlist(pl.id, pl.name)) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (pl.kind == PlaylistKind.LIKED) Box(Modifier.size(46.dp).background(p.fg), contentAlignment = Alignment.Center) { Icon(Ic.heart, size = 20.dp, color = p.bg, style = IcStyle.Fill) } else Cover(pl.coverUrl, 46.dp)
+                        Refresh(pl.heart) { heart -> if (heart) Box(Modifier.size(46.dp).background(p.fg), contentAlignment = Alignment.Center) { Icon(Ic.heart, size = 20.dp, color = p.bg, style = IcStyle.Fill) } else Cover(pl.cover, 46.dp) }
                         Column(Modifier.weight(1f)) {
                             Refresh(pl.name) { Txt(it,14.sp,weight=FontWeight.Medium) }
                             Refresh(pl.trackCount) { Txt(txf("%d 首 · %s", it, pl.creatorName),11.sp,color=p.mu) }
@@ -1122,7 +1185,8 @@ fun androidx.compose.foundation.layout.BoxScope.LocateCurrent(list: androidx.com
     val off by remember(list, indexes, currentId, trailing) {
         derivedStateOf { target >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == target } }
     }
-    ScreenVisibility(off, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp), fadeOnly = true) {
+    // (not over the boxes while songs are ticked)
+    ScreenVisibility(off && LocalPick.current?.asked != true, Modifier.align(Alignment.BottomEnd).padding(16.dp), fadeOnly = true) {
         Box(Modifier.size(40.dp).drawBehind { if (ink.isA) inkShadow(ink, Offset(3.dp.toPx(), 3.dp.toPx()), size) }
             .background(p.bg).border(if (ink.isA) 1.dp else 1.5.dp, p.fg)
             .tap { scope.launch { val h = list.layoutInfo.viewportSize.height / 3; if (ink.instant) list.scrollToItem(target, -h) else list.animateScrollToItem(target, -h) } },
@@ -1139,7 +1203,7 @@ fun RecPlaylistsPage(nav: Nav) {
         item { PageHeader(nav, tx("推荐歌单")) }
         item { Loading(rec) { } }
         val list = (rec as? Outcome.Success)?.value.orEmpty()
-        if (ink.isD) items(list.size) { i -> val pl = list[i]; EntityRow(pl.coverUrl, pl.name, txf("%d 首", pl.trackCount)) { nav.go(Route.Playlist(pl.id, pl.name)) } }
+        if (ink.isD) items(list.size) { i -> val pl = list[i]; EntityRow(pl.cover, pl.name, txf("%d 首", pl.trackCount)) { nav.go(Route.Playlist(pl.id, pl.name)) } }
         else item { PlaylistGrid(nav, list, limit = list.size) }
         item { Spacer(Modifier.height(16.dp)) }
     }

@@ -128,6 +128,23 @@ class LyricFallbackTest {
         }
     }
 
+    @Test fun lookingByWordsGivesEveryRowWithItsLyrics() = runBlocking {
+        MockWebServer().use { server ->
+            val client = LrcLib("fixture",server.url("/"))
+            fun numbered(id: Int, row: String) = row.replaceFirst("{","{\"id\":$id,")
+            server.enqueue(MockResponse().setBody(listOf(numbered(5,row(artist="One",timed="[00:01]Timed")),numbered(6,row(plain="First\\nSecond")),
+                numbered(7,row(pure=true)),numbered(8,row()),row(timed="[00:01]No number")).joinToString(",","[","]")))
+            val rows = client.find("lake one")
+            assertEquals("/api/search?q=lake%20one",server.takeRequest().path)
+            assertEquals(listOf("LRCLIB/5","LRCLIB/6","LRCLIB/7"),rows.map { it.id })
+            assertEquals(listOf("One","Lake","Field"),rows[0].song.run { listOf(artistText,name,album.name) })
+            assertEquals(168_000L,rows[0].song.durationMs)
+            assertEquals(listOf(true,false,true),rows.map { it.lyrics!!.timed() })
+            server.enqueue(MockResponse().setResponseCode(500))
+            assertThrows(java.io.IOException::class.java) { runBlocking { client.find("x") } }; Unit
+        }
+    }
+
     @Test fun wordTimesComeFirstWhereSomeVersionHasThem() = runBlocking {
         MockWebServer().use { server ->
             val client = LrcLib("fixture",server.url("/"))

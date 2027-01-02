@@ -15,82 +15,38 @@ import androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig
 import java.nio.ByteBuffer
 
 /**
- * Sends the music the normal way ([shared]) or to a USB DAC of its own. For that there are two sinks: [exact] hands on
- * every bit, but plays high resolution at its own speed only; [plain] is in 16 bits, and plays at any.
- *
- * Which way is settled when the player starts from rest; between the two for USB it changes as the music plays.
+ * Sends the music the normal way ([shared]) or to a USB DAC of its own ([own]). Which way is settled when the player
+ * starts from rest.
  */
 @OptIn(UnstableApi::class)
-internal class RoutedAudioSink(private val shared: AudioSink, private val exact: AudioSink, private val plain: AudioSink, private val usb: UsbOutput) : AudioSink {
-    private val all = listOf(shared, exact, plain)
+internal class RoutedAudioSink(private val shared: AudioSink, private val own: AudioSink, private val usb: UsbOutput) : AudioSink {
+    private val all = listOf(shared, own)
     /** The one in use, null at rest. */
     private var current: AudioSink? = null
-    /** The one that takes over once [current] has played what it has. */
-    private var next: AudioSink? = null
-    private var config: AudioSinkConfig? = null
     private var playing = false
-    /** [current] is halfway through a buffer. */
-    private var half = false
 
-    private val now get() = current ?: if (usb.wanted) exact else shared
-
-    private fun fitting(format: Format, speed: PlaybackParameters): AudioSink {
-        val fine = format.pcmEncoding != C.ENCODING_PCM_16BIT && format.pcmEncoding != C.ENCODING_PCM_8BIT
-        return if (fine && speed != PlaybackParameters.DEFAULT) plain else exact
-    }
+    private val now get() = current ?: if (usb.wanted) own else shared
 
     override fun configure(audioSinkConfig: AudioSinkConfig) {
         val format = audioSinkConfig.format
-        config = audioSinkConfig
-        val sink = current ?: (if (usb.take(format.sampleRate, format.channelCount)) fitting(format, exact.playbackParameters) else shared).also {
+        val sink = current ?: (if (usb.take(format.sampleRate, format.channelCount)) own else shared).also {
             current = it
             if (playing) it.play()
-        }
-        if (sink !== shared) {
-            next = fitting(format, exact.playbackParameters).takeIf { it !== sink }
-            // (it is set up when it takes over; until then the one in use keeps what it was set up for)
-            if (next != null) return
         }
         sink.configure(audioSinkConfig)
     }
 
-    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        val from = current ?: shared
-        val to = next
-        if (to != null && !half) {
-            from.playToEndOfStream()
-            if (!from.isEnded) return false
-            from.flush()
-            change(from, to)
-        }
-        return (current ?: shared).handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount).also { half = !it }
-    }
+    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int) =
+        (current ?: shared).handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
 
-    private fun change(from: AudioSink, to: AudioSink) {
-        from.pause()
-        current = to; next = null; half = false
-        config?.let(to::configure)
-        if (playing) to.play()
-    }
-
-    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
-        all.forEach { it.playbackParameters = playbackParameters }
-        val sink = current; val format = config?.format
-        if (sink != null && sink !== shared && format != null) next = fitting(format, exact.playbackParameters).takeIf { it !== sink }
-    }
+    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) = all.forEach { it.playbackParameters = playbackParameters }
     override fun getPlaybackParameters(): PlaybackParameters = now.playbackParameters
 
-    override fun flush() {
-        val from = current
-        half = false
-        if (from == null) { all.forEach(AudioSink::flush); return }
-        from.flush()
-        next?.let { change(from, it) }
-    }
+    override fun flush() { current?.flush() ?: all.forEach(AudioSink::flush) }
 
     override fun reset() {
         all.forEach(AudioSink::reset)
-        current = null; next = null; config = null; playing = false; half = false
+        current = null; playing = false
     }
 
     override fun release() { all.forEach(AudioSink::release); usb.release() }

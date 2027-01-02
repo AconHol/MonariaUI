@@ -2,6 +2,8 @@ package ink.music.data.cloud
 
 import ink.music.core.model.*
 import kotlinx.serialization.json.*
+import okhttp3.Credentials
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Adapter for the public MusicFree plugin protocol. A plugin never receives another source's item. */
@@ -19,7 +21,8 @@ class PluginCatalog(
     }
 
     private fun JsonObject.title() = str("title","name","artist","album")
-    private fun String.http() = toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }?.toString()
+    private fun String.http() = (if (startsWith("//")) "https:$this" else this).toHttpUrlOrNull()
+        ?.takeIf { it.username.isEmpty() && it.password.isEmpty() }?.toString()
     private fun JsonObject.art() = str("artwork","coverImg","cover","avatar").http()
     private fun JsonElement?.obj() = this as? JsonObject ?: empty
     private fun JsonElement?.items() = (this as? JsonArray)?.filterIsInstance<JsonObject>() ?: obj().rows("data","musicList")
@@ -34,7 +37,8 @@ class PluginCatalog(
         if (raw.isBlank() || raw.length > 1024) invalid()
         val mapped = index.surrogate("plugin", "$id:$type:$raw", MUSICFREE_ID_BASE)
         val base = index.get("item:$mapped")?.let { Json.parseToJsonElement(it).jsonObject } ?: empty
-        val value = clean(base.merge(row)).toString()
+        // (as MusicFree hands items back: each says whose it is)
+        val value = clean(json("platform" to name).merge(base).merge(row)).toString()
         require(value.length < 100_000)
         index.put("plugin:$mapped", id)
         index.put("item:$mapped", value)
@@ -160,6 +164,12 @@ class PluginCatalog(
         return plugin.readLyrics(row)
     }
 
+    /** What the plugin finds for [keyword] as lyrics, or as songs if it does not know the difference (the host sees to it). */
+    suspend fun searchLyrics(keyword: String): List<Track> {
+        val plugin = current()
+        return plugin.call("search",JsonPrimitive(keyword),JsonPrimitive(1),JsonPrimitive("lyric")).items().map { plugin.track(it) }
+    }
+
     /** A catalog without search can accept public metadata, never a foreign id, local URI or artwork. */
     suspend fun lyricsByMetadata(track: Track): Lyrics = current().readLyrics(json(
         "title" to track.name,"artist" to track.artistText,"album" to track.album.name,
@@ -168,41 +178,100 @@ class PluginCatalog(
     private suspend fun LxScript.readLyrics(row: JsonObject): Lyrics {
         val result = call("getLyric",row)
         if (result.obj().flag("instrumental","isPureMusic")) return Lyrics(emptyList(),null,emptyList(),true)
+        timedLines(result.obj())?.let { return it }
         val lyrics = (result as? JsonPrimitive)?.contentOrNull ?: result.obj().str("rawLrc","lyric").ifBlank { row.str("rawLrc") }
         val parsed = parseLrc(lyrics,result.obj().str("translation"))
         if (parsed.isPureMusic || parsed.lines.isNotEmpty() || lyrics.isBlank() || lyrics.trimStart().startsWith("[")) return parsed
         val duration = ((row.str("duration").toDoubleOrNull() ?: 0.0) * 1000).toLong()
         return parsed.copy(lines = listOf(LyricLine(0,duration,lyrics.trim(),null)))
     }
+    /** The word-timed form of the protocol (lines): what is not as it should be loses its word times, then its text. */
+    private fun timedLines(result: JsonObject): Lyrics? {
+        val rows = result["lines"] as? JsonArray ?: return null
+        if (rows.size > 3000) return null
+        fun JsonElement?.ms() = (this as? JsonPrimitive)?.doubleOrNull?.takeIf { it >= 0 && it < 1e9 }?.let { kotlin.math.round(it).toLong() }
+        class Row(val start: Long, val end: Long?, val text: String, val words: List<LyricWord>?, val translation: String?)
+        /** The text of one form of a line, with its words if their times are in order and inside the line's. */
+        fun read(value: JsonElement?, start: Long, end: Long?): Pair<String,List<LyricWord>?>? {
+            if (value is JsonPrimitive) return value.takeIf { it.isString && it.content.isNotBlank() }?.let { it.content to null }
+            val parts = (value as? JsonArray)?.takeIf { it.size in 1..300 }?.map { it.obj() } ?: return null
+            val texts = parts.map { (it["text"] as? JsonPrimitive)?.takeIf { text -> text.isString }?.content ?: return null }
+            val whole = texts.joinToString("")
+            if (whole.isBlank()) return null
+            val starts = parts.map { it["start"].ms() ?: return whole to null }
+            if (starts.first() < start || end != null && starts.last() > end || starts.zipWithNext().any { (a,b) -> b < a }) return whole to null
+            return whole to texts.mapIndexed { i,text ->
+                val next = starts.getOrNull(i + 1)
+                val stop = parts[i]["end"].ms()?.takeIf { it >= starts[i] } ?: next ?: end ?: (starts[i] + 500)
+                LyricWord(starts[i],(if (next != null) minOf(stop,next) else stop) - starts[i],text)
+            }
+        }
+        val lines = rows.mapNotNull { element ->
+            val row = element.obj()
+            val start = row["start"].ms() ?: return@mapNotNull null
+            val end = row["end"].ms()?.takeIf { it >= start }
+            val (text,words) = read(row["original"],start,end) ?: return@mapNotNull null
+            // (a backing voice sings over the line it belongs to: one line at a time is shown)
+            if (row.flag("isBackground")) return@mapNotNull null
+            Row(start,end,text.trim(),words?.let { trimmed(it) },read(row["translation"],0,null)?.first?.trim())
+        }.sortedBy { it.start }.ifEmpty { return null }
+        fun length(i: Int) = (lines[i].end ?: lines.getOrNull(i + 1)?.start ?: (lines[i].start + 5000)) - lines[i].start
+        val translated = if (lines.any { it.translation != null }) lines.mapIndexedNotNull { i,row ->
+            row.translation?.let { LyricLine(row.start,length(i),it,null) }
+        } else result.str("translation").takeIf { it.isNotBlank() }?.let { text ->
+            // matched by time, each to one line, no more than 0.3 s away; without times line by line
+            val own = parseLrc(text,"").lines
+            if (own.isEmpty()) text.lines().filter { it.isNotBlank() }.zip(lines.indices) { words,i -> LyricLine(lines[i].start,length(i),words.trim(),null) }
+            else own.groupBy { line -> lines.indices.minBy { kotlin.math.abs(lines[it].start - line.startMs) } }
+                .filter { (i,near) -> near.any { kotlin.math.abs(lines[i].start - it.startMs) <= 300 } }.toSortedMap()
+                .map { (i,near) -> near.minBy { kotlin.math.abs(lines[i].start - it.startMs) }.copy(startMs = lines[i].start) }
+        }
+        return Lyrics(lines.mapIndexed { i,row -> LyricLine(row.start,length(i),row.text,row.words) },translated?.takeIf { it.isNotEmpty() },emptyList(),false)
+    }
+    /** As the line's own text, without the spaces around it. */
+    private fun trimmed(words: List<LyricWord>): List<LyricWord> {
+        val rows = words.dropWhile { it.text.isBlank() }.dropLastWhile { it.text.isBlank() }.toMutableList()
+        if (rows.isNotEmpty()) {
+            rows[0] = rows[0].copy(text = rows[0].text.trimStart())
+            rows[rows.lastIndex] = rows.last().copy(text = rows.last().text.trimEnd())
+        }
+        return rows
+    }
     override suspend fun stream(track: Track, quality: Quality): StreamUrl {
         val (plugin,row) = item(track.id)
-        val level = when(quality) {
-            Quality.STANDARD -> "low"
-            Quality.HIGHER -> "standard"
-            Quality.EXHIGH -> "high"
-            Quality.LOSSLESS, Quality.HIRES -> "super"
+        // the quality asked for, then lower ones, then better ones: a plugin answers nothing (or fails) for those it lacks
+        val wanted = when(quality) {
+            Quality.STANDARD -> 0
+            Quality.HIGHER -> 1
+            Quality.EXHIGH -> 2
+            Quality.LOSSLESS, Quality.HIRES -> 3
         }
-        val result = plugin.call("getMediaSource",row,JsonPrimitive(level))
-        val media = listOf(result,row.obj("source")[level],row.obj("qualities")[level],row["url"])
-            .firstNotNullOfOrNull { value ->
-                val raw = (value as? JsonPrimitive)?.contentOrNull ?: value.obj().str("url")
-                raw.http()?.let { it to value.obj() }
-            } ?: missing()
-        // Never forward the script's cookies or credentials to the player.
-        val hints = media.second.obj("headers")
+        val order = (wanted downTo 0) + (wanted + 1..3)
+        fun link(value: JsonElement?): Pair<HttpUrl,JsonObject>? =
+            ((value as? JsonPrimitive)?.contentOrNull ?: value.obj().str("url")).trim().toHttpUrlOrNull()?.let { it to value.obj() }
+        var level = levels[wanted]
+        var found: Pair<HttpUrl,JsonObject>? = null
+        for (i in order) {
+            found = link(plugin.call("getMediaSource",row,JsonPrimitive(levels[i])))
+            if (found != null) { level = levels[i]; break }
+        }
+        if (found == null) for (i in order) {
+            found = link(row.obj("source")[levels[i]]) ?: link(row.obj("qualities")[levels[i]])
+            if (found != null) { level = levels[i]; break }
+        }
+        val media = found ?: link(row["url"]) ?: missing()
+        // What the plugin says its own address needs. Nothing of the app's or the accounts' is known to it.
         val headers = buildMap {
-            fun safe(text: String) = text.length in 1..1024 && text.all { it.code in 32..126 }
-            for ((key,value) in hints) {
+            fun safe(text: String) = text.length in 1..8192 && text.all { it.code in 32..126 }
+            if (media.first.username.isNotEmpty()) put("Authorization",Credentials.basic(media.first.username,media.first.password))
+            for ((key,value) in media.second.obj("headers")) {
                 val text = (value as? JsonPrimitive)?.contentOrNull ?: continue
-                if (!safe(text)) continue
-                when (key.lowercase()) {
-                    "user-agent" -> put("User-Agent",text)
-                    "referer" -> text.http()?.let { put("Referer",it) }
-                    "origin" -> text.http()?.let { put("Origin",it.trimEnd('/')) }
-                }
+                if (!safe(text) || !key.matches(Regex("[\\w-]{1,64}")) || key.lowercase() in connection) continue
+                put(known[key.lowercase()] ?: key,text)
             }
-            media.second.str("userAgent").takeIf(::safe)?.let { put("User-Agent",it) }
+            if ("User-Agent" !in this) media.second.str("userAgent").takeIf(::safe)?.let { put("User-Agent",it) }
         }
+        val address = media.first.newBuilder().username("").password("").build().toString()
         val actual = when (media.second.str("quality").ifBlank { level }) {
             "low" -> Quality.STANDARD
             "standard" -> Quality.HIGHER
@@ -211,7 +280,7 @@ class PluginCatalog(
         }
         val clip = media.second.flag("trial","isTrial","preview","isPreview") ||
             media.second.num("durationMs").isShortPreview(track.durationMs)
-        return StreamUrl(media.first,actual,if (clip) TrialWindow(0,30) else null,headers)
+        return StreamUrl(address,actual,if (clip) TrialWindow(0,30) else null,headers)
     }
     suspend fun importLink(link: String): Pair<String,List<Track>> {
         val plugin = current()
@@ -222,6 +291,10 @@ class PluginCatalog(
     }
 
     companion object {
+        private val levels = listOf("low","standard","high","super")
+        private val known = listOf("User-Agent","Referer","Origin","Cookie","Authorization").associateBy { it.lowercase() }
+        /** These are the connection's own: the player asks for the parts it needs itself. */
+        private val connection = setOf("host","range","connection","content-length","accept-encoding","transfer-encoding","content-type")
         private val privateKeys = setOf("cookie","headers","authorization","token","key","secret","password","music_u")
     }
 }

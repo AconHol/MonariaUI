@@ -63,7 +63,7 @@ fun EntityRow(cover: String?, title: String, sub: String, round: Boolean = false
 
 /** Shared body for album, artist, recent and similar track lists. */
 @Composable
-internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composable () -> Unit, List<Track>>>?, tool: (@Composable (List<Track>) -> Unit)? = null, empty: String? = null,
+internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composable () -> Unit, List<Track>>>?, tool: (@Composable (List<Track>) -> Unit)? = null, empty: String? = null, acts: List<PickAct> = emptyList(),
                            ctx: (List<Track>) -> QueueContext) {
     val ink = LocalInk.current; val p = ink.palette; val b = LocalBackend.current; val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf("") }
@@ -76,7 +76,7 @@ internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composa
     val tracks = (data as? Outcome.Success)?.value?.second.orEmpty()
     val shownNow = remember(tracks, filter) { filterTracks(tracks, filter) }
     val shownRows = rememberTrackRows(shownNow, group = filter)
-    Box(Modifier.fillMaxSize()) {
+    PickPage(tracks, shownNow, of = header, acts = acts) {
     InkLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else 18.dp, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, header) }
         item {
@@ -101,7 +101,7 @@ internal fun TrackListPage(nav: Nav, header: String, data: Outcome<Pair<@Composa
             trackList(shownRows, ctx(tracks), playingId, liked, b, scope, playAll = shownNow)
             if (filter.isNotBlank() && shownNow.isEmpty()) item { NoMatch(filter) }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { PickRoom() }
     }
     LocateCurrent(listState, shownNow, playingId)
     }
@@ -142,6 +142,7 @@ fun ArtistPage(nav: Nav, r: Route.Artist) {
     val a = (data as? Outcome.Success)?.value
     val hotRows = rememberTrackRows(a?.hotSongs.orEmpty())
     val ctx = QueueContext(QueueContext.Type.ARTIST, r.id, r.title)
+    PickPage(if (tab == 0) a?.hotSongs.orEmpty() else emptyList(), of = tab) {
     InkLazyColumn(Modifier.fillMaxSize().pageSwap(swap), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else 18.dp, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("歌手")) }
         item {
@@ -220,7 +221,8 @@ fun ArtistPage(nav: Nav, r: Route.Artist) {
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { PickRoom() }
+    }
     }
 }
 
@@ -241,6 +243,9 @@ fun RankingPage(nav: Nav) {
     val liked by b.user.likedIds.collectAsStateWithLifecycle()
     var weekly by remember { mutableStateOf(true) }
     val res by load(weekly, memo = "ranking") { user.listeningRanking(weekly) }
+    val list = (res as? Outcome.Success)?.value.orEmpty()
+    val tracks = remember(list) { list.map { it.track } }
+    PickPage(tracks, of = weekly) {
     InkLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else 18.dp, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("听歌排行")) }
         item {
@@ -254,8 +259,6 @@ fun RankingPage(nav: Nav) {
             }
         }
         item { Loading(res) { } }
-        val list = (res as? Outcome.Success)?.value.orEmpty()
-        val tracks = list.map { it.track }
         items(list.size) { i ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { TrackRow(tracks[i], i, playingId == tracks[i].id, tracks[i].id in liked,
@@ -264,7 +267,8 @@ fun RankingPage(nav: Nav) {
                 Txt(txf("%d 次", list[i].score), 10.5.sp, color = p.mu, modifier = Modifier.padding(start = 6.dp))
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { PickRoom() }
+    }
     }
 }
 
@@ -290,6 +294,7 @@ fun CloudPage(nav: Nav) {
     // (a copy only when the list grows or shrinks: a new copy on every recomposition rebuilt every row)
     val cloudList = remember(items.size) { items.toList() }
     val cloudRows = rememberTrackRows(cloudList)
+    PickPage(cloudList) {
     InkLazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else 18.dp, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("我的云盘")) }
         trackList(cloudRows, ctx, playingId, liked, b, scope, playAll = cloudList)
@@ -298,7 +303,9 @@ fun CloudPage(nav: Nav) {
                 when { busy -> LoadingMark(); err != null -> Txt(errorText(err!!), 12.sp, color = p.mu, modifier = Modifier.tap { more() })
                        done && items.isEmpty() -> Txt(tx("云盘里还没有歌"), 12.sp, color = p.mu); done -> Txt(tx("没有更多了"), 11.sp, color = p.mu) }
             }
+            PickRoom(0.dp)
         }
+    }
     }
 }
 
@@ -317,7 +324,7 @@ fun ToplistsPage(nav: Nav) {
             val list = (charts as? Outcome.Success)?.value.orEmpty()
             items(list, key = { "chart/${source.id}/${it.id}" }) { pl ->
                 Appear {
-                    EntityRow(pl.coverUrl, pl.name, pl.description ?: if (pl.trackCount > 0) txf("%d 首", pl.trackCount) else pl.creatorName) {
+                    EntityRow(pl.cover, pl.name, pl.description ?: if (pl.trackCount > 0) txf("%d 首", pl.trackCount) else pl.creatorName) {
                         nav.go(Route.Playlist(pl.id, pl.name))
                     }
                 }
@@ -355,7 +362,8 @@ fun RecentPage(nav: Nav) {
     val scope = rememberCoroutineScope()
     // (the list is empty for a moment before it is read)
     val none by produceState(false, recent?.isEmpty()) { value = false; if (recent?.isEmpty() == true) { kotlinx.coroutines.delay(250); value = true } }
-    TrackListPage(nav, tx("最近播放"), data, tool = { ClearKey(it.isNotEmpty()) { scope.launch { b.user.clearRecent() } } }, empty = if (none) tx("还没有播放记录") else null) { QueueContext(QueueContext.Type.RECENT, null, tx("最近播放")) }
+    TrackListPage(nav, tx("最近播放"), data, tool = { ClearKey(it.isNotEmpty()) { scope.launch { b.user.clearRecent() } } }, empty = if (none) tx("还没有播放记录") else null,
+        acts = listOf(PickAct(Ic.trash, tx("移除"), sure = tx("确认移除")) { songs -> run { b.user.removeRecent(*songs.map(Track::id).toLongArray()); PickSaid(txf("已从最近播放移除 %d 首", songs.size)) } })) { QueueContext(QueueContext.Type.RECENT, null, tx("最近播放")) }
 }
 
 @Composable
@@ -367,6 +375,13 @@ fun DownloadsPage(nav: Nav) {
     // a download deleted or cancelled goes the screen's way, then the rows below close up
     val rows = rememberLeaving(items) { it.track.id }
     val access = rememberMusicFolderAccess()
+    val songs = remember(items) { items.map { it.track } }
+    val entries = remember(items) { items.associateBy { it.track.id } }
+    PickPage(songs, download = false, acts = listOf(
+        PickAct(Ic.share, tx("导出"), fits = { entries[it.id]?.canExport == true }) { some -> access { run { b.downloads.export(some.map(Track::id)); PickSaid(txf("正在导出 %d 首", some.size)) } } },
+        PickAct(Ic.trash, tx("删除"), sure = tx("确认删除")) { some ->
+            run { for (t in some) if (entries[t.id]?.finished != false) b.downloads.delete(t.id) else b.downloads.cancel(t.id); PickSaid(txf("已删除 %d 首", some.size)) }
+        })) {
     InkLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (ink.isC) 12.dp else 18.dp, vertical = if (ink.isC) 10.dp else 0.dp)) {
         item { PageHeader(nav, tx("本地与下载")) { Box(Modifier.size(38.dp).tap { nav.go(Route.DownloadSettings) }, contentAlignment = Alignment.Center) { Icon(Ic.gear) } } }
         // (by the rows shown: the last download deleted still has to go before the page says there are none)
@@ -385,9 +400,11 @@ fun DownloadsPage(nav: Nav) {
                 }
             }
             items(rows, key = { it.key }) { r -> val d = r.item; LeavingRow(r) {
-                Row(Modifier.fillMaxWidth().height(52.dp).rule(p.fa, dotted = ink.isA || ink.isC), verticalAlignment = Alignment.CenterVertically) {
+                val pick = LocalPick.current
+                Row(Modifier.fillMaxWidth().height(52.dp).rule(p.fa, dotted = ink.isA || ink.isC)
+                    .then(if (pick?.asked == true && !r.leaving) Modifier.pickTap(pick, d.track.id, {}) { } else Modifier), verticalAlignment = Alignment.CenterVertically) {
                     // a failed download: tap it to try again
-                    Column(Modifier.weight(1f).then(if ((d.state is DownloadState.Failed || d.state == DownloadState.Missing) && !r.leaving) Modifier.tap { scope.launch { b.downloads.enqueue(listOf(d.track), d.quality) } } else Modifier)) {
+                    Column(Modifier.weight(1f).then(if ((d.state is DownloadState.Failed || d.state == DownloadState.Missing) && !r.leaving && pick?.asked != true) Modifier.tap { scope.launch { b.downloads.enqueue(listOf(d.track), d.quality) } } else Modifier)) {
                         Txt(d.track.name, 14.sp, weight = FontWeight.Medium)
                         Txt(when (val s = d.state) {
                             // on mobile data with "Wi-Fi only" on, say what it waits for (it looked stuck)
@@ -397,20 +414,25 @@ fun DownloadsPage(nav: Nav) {
                             DownloadState.Missing -> tx("文件已删除或移走 · 点按重新下载"); is DownloadState.Failed -> errorText(s.error) + tx(" · 点按重试")
                         }, 11.sp, color = p.mu)
                     }
-                    val finished = d.state == DownloadState.Done || d.state == DownloadState.Missing
+                    PickEnd(pick, d.track.id, 76.dp, p.fg, p.bg, p.mu) {
                     Refresh(d.canExport) { can ->
                         if (can) Box(Modifier.size(38.dp).tap { if (!r.leaving) access { scope.launch { b.downloads.export(listOf(d.track.id)) } } }, contentAlignment = Alignment.Center) {
                             Icon(Ic.share, size = 16.dp, color = p.mu)
                         }
                     }
-                    Box(Modifier.size(38.dp).tap { if (!r.leaving) scope.launch { if (finished) b.downloads.delete(d.track.id) else b.downloads.cancel(d.track.id) } }, contentAlignment = Alignment.Center) {
-                        Icon(if (finished) Ic.trash else Ic.close, size = 16.dp, color = p.mu)
+                    Box(Modifier.size(38.dp).tap { if (!r.leaving) scope.launch { if (d.finished) b.downloads.delete(d.track.id) else b.downloads.cancel(d.track.id) } }, contentAlignment = Alignment.Center) {
+                        Icon(if (d.finished) Ic.trash else Ic.close, size = 16.dp, color = p.mu)
+                    }
                     }
                 }
             } }
+            item { PickRoom(0.dp) }
         }
     }
+    }
 }
+
+private val DownloadItem.finished get() = state == DownloadState.Done || state == DownloadState.Missing
 
 fun qualityName(q: Quality) = when (q) { Quality.STANDARD -> tx("标准"); Quality.HIGHER -> tx("较高"); Quality.EXHIGH -> tx("极高"); Quality.LOSSLESS -> tx("无损"); Quality.HIRES -> "Hi-Res" }
 
@@ -429,8 +451,9 @@ fun TrackMenu(nav: Nav, t: Track) {
     val rateControl = b.playback as? PlaybackRateControl
     // (opened by a speed key: straight at its page)
     var editingRate by remember(t.id) { mutableStateOf(nav.menuRate && rateControl != null) }
-    BackHandler(enabled = editingRate && nav.menuTrack?.id == t.id) { editingRate = false }
-    LaunchedEffect(nav.menuTrack?.id) { if (nav.menuTrack?.id != t.id) editingRate = false }
+    var timing by remember(t.id) { mutableStateOf(false) }
+    BackHandler(enabled = (editingRate || timing) && nav.menuTrack?.id == t.id) { editingRate = false; timing = false }
+    LaunchedEffect(nav.menuTrack?.id) { if (nav.menuTrack?.id != t.id) { editingRate = false; timing = false } }
     LaunchedEffect(nav.menuRate, nav.menuTrack?.id) {
         if (nav.menuRate && nav.menuTrack?.id == t.id) { if (rateControl != null) editingRate = true; nav.menuRate = false }
     }
@@ -448,15 +471,17 @@ fun TrackMenu(nav: Nav, t: Track) {
     run {
         Column(Modifier.fillMaxWidth().background(p.bg).still().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                Cover(t.album.coverUrl, 44.dp)
+                Cover(t.cover, 44.dp)
                 Column(Modifier.weight(1f)) { Txt(t.name, 15.sp, weight = FontWeight.Bold, family = ink.headFont); Txt("${t.artistText} · ${t.album.name}", 11.sp, color = p.mu) }
             }
             // the drawer's content changes in place (a note appears, the list of playlists replaces the menu and back):
             // with the screen's own change, the panel's height following, never a jump
             Refresh(note ?: "") { n -> if (n.isNotEmpty()) Txt(n, 12.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 6.dp)) }
-            Refresh(editingRate) { ratePage ->
-                if (ratePage && rateControl != null) {
+            Refresh(if (editingRate) 1 else if (timing) 2 else 0) { page ->
+                if (page == 1 && rateControl != null) {
                     PlaybackRatePanel(rateControl) { editingRate = false }
+                } else if (page == 2) {
+                    LyricTimingPanel(t) { timing = false }
                 } else Refresh(picking) { pk -> Column { if (!pk) {
                 @Composable fun item(icon: String, label: String, onClick: () -> Unit) =
                     Row(Modifier.fillMaxWidth().height(46.dp).rule(p.fa, dotted = ink.isC).tap(onClick), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -480,6 +505,7 @@ fun TrackMenu(nav: Nav, t: Track) {
                             editingRate = true
                         }
                     }
+                    SettingRow(tx("歌词时间偏移"), value = lyricTuning(t.id)?.offsetMs?.takeIf { it != 0L }?.let(::lyricOffsetLabel).orEmpty(), icon = Ic.clock) { timing = true }
                     val settings by b.settings.settings.collectAsStateWithLifecycle()
                     val overlayContext = androidx.compose.ui.platform.LocalContext.current
                     if (landscape) SettingRow(tx("显示翻译"), sw = settings.showTranslation, icon = Ic.translate) {
@@ -501,6 +527,7 @@ fun TrackMenu(nav: Nav, t: Track) {
                     close()
                     nav.go(versions)
                 }
+                item(Ic.lyrics, tx("切换歌词")) { nav.lyricTarget = t; close(); nav.go(Route.LyricPick(t.id)) }
                 if (Feature.COMMENTS in tp.features) item(Ic.comment, tx("评论")) { close(); nav.go(Route.Comments(t.id, t.name)) }
                 item(Ic.timer, tx("定时关闭")) { close(); nav.sheetSleep = true }
                 val ctxO = androidx.compose.ui.platform.LocalContext.current
@@ -537,8 +564,10 @@ fun TrackMenu(nav: Nav, t: Track) {
                     Refresh(sure) { s -> item(Ic.trash, if (s) tx("确认删除") else tx("删除这首歌的听歌记录")) { if (s) scope.launch { b.record.removeSongs(t); close() } else sure = true } }
                 }
                 item(Ic.play, tx("下一首播放")) { b.playback.playNext(t); close() }
+                CoverRows(t) { note = it }
                 // (they could not be read: read them again, and the list, or why not, comes in when that is done)
                 if (own && Feature.EDIT_PLAYLISTS in cur) item(Ic.plus, tx("加到歌单")) { when (mine) { null -> wantPick = true; is Outcome.Failure -> { minePass++; wantPick = true }; else -> picking = true } }
+                nav.picks[nav.top]?.takeIf { it.has(t) }?.let { pick -> item(Ic.pick, tx("多选")) { close(); pick.start(t.id) } }
                 if (tp != Platform.IMPORTED) t.artists.firstOrNull()?.let { a -> item(Ic.user, txf("歌手：%s", a.name)) { close(); nav.go(Route.Artist(a.id, a.name)) } }
                 if (tp != Platform.IMPORTED) item(Ic.cloud, txf("专辑：%s", t.album.name)) { close(); nav.go(Route.Album(t.album.id, t.album.name)) }
                 if (tp == Platform.LOCAL && t.id in (b.local.state.collectAsStateWithLifecycle().value as? LocalState.Ready)?.info.orEmpty()) item(Ic.list, tx("歌曲信息")) { close(); nav.go(Route.SongInfo(t.id)) }
@@ -552,42 +581,26 @@ fun TrackMenu(nav: Nav, t: Track) {
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 item(Ic.share, tx("分享")) { shareTrack(ctx, t); close() }
             } else {
-                var newName by remember { mutableStateOf("") }
-                Row(Modifier.fillMaxWidth().height(46.dp).rule(p.fa), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Ic.plus, size = 20.dp)
-                    Box(Modifier.weight(1f)) {
-                        if (newName.isEmpty()) Txt(tx("新建歌单，输入名字"), 14.sp, color = p.mu)
-                        val hide = rememberHideKeyboard()
-                        BasicTextField(newName, { newName = it }, singleLine = true, textStyle = fieldStyle(14.sp), cursorBrush = SolidColor(p.fg), modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { hide() }))
-                    }
-                    if (newName.isNotBlank()) Box(Modifier.border(1.dp, p.fg).tap {
-                        scope.launch {
-                            when (val c = b.playlists.create(newName.trim(), false)) {
-                                is Outcome.Success -> {
-                                    // the playlist exists now; say so honestly if adding the song to it failed
-                                    note = when (val add = b.playlists.addTracks(c.value.id, listOf(t.id))) {
-                                        is Outcome.Success -> txf("已加到“%s”", c.value.name)
-                                        is Outcome.Failure -> txf("歌单“%s”已建好，但没加进去：%s", c.value.name, errorText(add.error))
-                                    }
-                                    picking = false; minePass++
+                PlaylistChoice(mine, onRetry = { minePass++ }, onNew = { name ->
+                    scope.launch {
+                        when (val c = b.playlists.create(name, false)) {
+                            is Outcome.Success -> {
+                                // the playlist exists now; say so honestly if adding the song to it failed
+                                note = when (val add = b.playlists.addTracks(c.value.id, listOf(t))) {
+                                    is Outcome.Success -> addedText(c.value.name, 1, add.value)
+                                    is Outcome.Failure -> txf("歌单“%s”已建好，但没加进去：%s", c.value.name, errorText(add.error))
                                 }
-                                is Outcome.Failure -> note = errorText(c.error)
+                                picking = false; minePass++
                             }
+                            is Outcome.Failure -> note = errorText(c.error)
                         }
-                    }.padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(tx("创建"), 12.sp) }
-                }
-                Loading(mine, onRetry = { minePass++ }) { lists ->
-                    Column { lists.filter { it.isMine && it.kind != PlaylistKind.LIKED }.forEach { pl ->
-                        EntityRow(pl.coverUrl, pl.name, txf("%d 首", pl.trackCount)) {
-                            scope.launch {
-                                note = when (val r = b.playlists.addTracks(pl.id, listOf(t.id))) { is Outcome.Success -> txf("已加到“%s”", pl.name); is Outcome.Failure -> errorText(r.error) }
-                                picking = false
-                            }
-                        }
-                    } }
-                }
+                    }
+                }, onPick = { pl ->
+                    scope.launch {
+                        note = when (val r = b.playlists.addTracks(pl.id, listOf(t))) { is Outcome.Success -> addedText(pl.name, 1, r.value); is Outcome.Failure -> errorText(r.error) }
+                        picking = false
+                    }
+                })
                 } } }
             }
         }

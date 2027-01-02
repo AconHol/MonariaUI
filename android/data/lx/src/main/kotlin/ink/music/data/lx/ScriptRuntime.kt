@@ -3,6 +3,7 @@ package ink.music.data.lx
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
 import ink.music.core.model.*
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,13 +29,14 @@ private const val TURN_MS = 15_000L
  * is here, a turn of the engine for each timer, reply and call: the engine's own async functions would hold an
  * evaluation until everything it started is over (a timer set as a deadline, say), and end it on one unhandled rejection.
  */
-internal class ScriptRuntime(private val raw: String, private val log: (String) -> Unit) {
+internal class ScriptRuntime(private val raw: String, private val state: PluginState = PluginState(), to: (String) -> Unit) {
+    private val log = { line: String -> to(state.mask(line)) }
     private class Turn(val code: String, val wakes: Boolean)
     private val catalog = commonJs(raw)
     // deep recursion is common in packed scripts: more stack than a pool's thread has
     private val thread = Executors.newSingleThreadExecutor { Thread(null, it, "script", 8L shl 20) }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http = ScriptHttp(log)
+    private val http = ScriptHttp(state.cookies.takeIf { catalog }, log)
     private val turns = Channel<Turn>(Channel.UNLIMITED)
     private val timers = ConcurrentHashMap<Int, Job>()
     private val requests = ConcurrentHashMap<Int, Job>()
@@ -49,6 +51,9 @@ internal class ScriptRuntime(private val raw: String, private val log: (String) 
     private val booted = CompletableDeferred<Unit>()
     private var lastError: String? = null
     @Volatile private var turnSince = 0L
+
+    /** See [ScriptHttp.watch]. */
+    fun watch() = http.watch()
 
     /** Stuck in a turn (a loop without an end), as opposed to waiting for a reply. */
     val stuck get() = turnSince.let { it != 0L && System.nanoTime() - it > 3_000_000_000L }
@@ -75,6 +80,7 @@ internal class ScriptRuntime(private val raw: String, private val log: (String) 
         } finally {
             http.close()
             engine.close()
+            state.save()
         }
     }
 
@@ -149,13 +155,17 @@ internal class ScriptRuntime(private val raw: String, private val log: (String) 
             if (args[1] == true) target?.complete(text) else target?.completeExceptionally(ScriptError(BROKEN, text))
         }
         engine.function("__update") { args -> update.complete(args[0] as String) }
+        if (!catalog) return
+        engine.function("__library") { args -> resource(libraries.getValue(args[0] as String)) }
+        engine.function("__variables") { state.variables }
+        engine.function("__store") { args -> state.store(args[0] as String, args[1] as String, args[2] as String, args[3] as String) }
     }
 
     private suspend fun boot(engine: QuickJs) {
         engine.evaluate<Any?>("$base\nvoid 0", "host")
         if (catalog) {
             engine.evaluate<Any?>("$catalogBridge\nvoid 0", "host")
-            if (run(engine, "(function(module,exports,require){$raw\n})(module,exports,require)")) run(engine, "__boot()")
+            if (run(engine, "(function(module,exports,require){$raw\n}).call(module.exports,module,exports,require)")) run(engine, "__boot()")
             return
         }
         val script = header("", raw)
@@ -216,7 +226,9 @@ internal class ScriptRuntime(private val raw: String, private val log: (String) 
     }
 
     suspend fun call(request: JsonObject, timeoutMs: Long): JsonObject {
-        if (catalog) return ask(request).jsonObject.also { if (it.toString().length > MAX_BYTES) throw ScriptError(TOO_LARGE) }
+        if (catalog) try {
+            return ask(request).jsonObject.also { if (it.toString().length > MAX_BYTES) throw ScriptError(TOO_LARGE) }
+        } finally { state.save() }
         val offer = Offer(Json.parseToJsonElement(ready.await()).jsonObject)
         return offer.answer(request, timeoutMs, log, ::ask)
     }
@@ -226,13 +238,14 @@ internal class ScriptRuntime(private val raw: String, private val log: (String) 
         val base by lazy { resource("script-host.js") }
         val bridge by lazy { resource("lx-host.js") }
         val catalogBridge by lazy {
-            val paths = mapOf("crypto-js" to "crypto-js/4.2.0/crypto-js.js", "dayjs" to "dayjs/1.11.13/dayjs.min.js",
-                "qs" to "qs/6.14.0/dist/qs.js", "he" to "he/1.2.0/he.js")
-            val factories = paths.entries.joinToString(",") { (name, path) ->
-                "'$name': function(module,exports){\n" + resource("META-INF/resources/webjars/$path") + "\n}"
-            }
-            "globalThis.__libraries = {$factories};\n" + resource("catalog-host.js")
+            val zh = Locale.getDefault().let { if (it.language != "zh") "en-US" else if (it.script == "Hant" || it.country in setOf("TW", "HK", "MO")) "zh-TW" else "zh-CN" }
+            resource("plugin-web.js") + "\nglobalThis.__lang = '$zh';\n" + resource("catalog-host.js")
         }
+        /** What plugins can require, read only when one does. */
+        val libraries = mapOf("crypto-js" to "crypto-js/4.2.0/crypto-js.js", "dayjs" to "dayjs/1.11.21/dayjs.min.js",
+            "qs" to "qs/6.15.3/dist/qs.js", "he" to "he/1.2.0/he.js", "axios" to "axios/1.21.1/dist/axios.min.js",
+            "big-integer" to "big-integer/1.6.52/BigInteger.min.js").mapValues { "META-INF/resources/webjars/" + it.value } +
+            listOf("cheerio", "webdav", "buffer").associateWith { "plugin-libs/$it.js" }
     }
 }
 
@@ -327,9 +340,9 @@ private class Offer(metadata: JsonObject) {
 
 /** A script opened for one call and closed after it. */
 internal suspend fun executeScript(
-    raw: String, request: JsonObject? = null, timeoutMs: Long = 20_000, log: (String) -> Unit = {},
+    raw: String, request: JsonObject? = null, timeoutMs: Long = 20_000, log: (String) -> Unit = {}, state: PluginState = PluginState(),
 ): JsonObject {
-    val runtime = ScriptRuntime(raw, log)
+    val runtime = ScriptRuntime(raw, state, log)
     try {
         return withTimeout(timeoutMs) { if (request == null) runtime.describe() else runtime.call(request, timeoutMs) }
     } finally { runtime.close() }

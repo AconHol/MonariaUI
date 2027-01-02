@@ -33,7 +33,7 @@ fun MemorySheet(t: Track) {
     val memory by load(t.id) { discover.musicMemory(t.id) }
     SheetColumn {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-            Cover(t.album.coverUrl, 44.dp)
+            Cover(t.cover, 44.dp)
             Column(Modifier.weight(1f)) { Txt(tx("音乐回忆"), 15.sp, weight = FontWeight.Bold, family = ink.headFont); Txt("${t.name} · ${t.artistText}", 11.sp, color = p.mu) }
         }
         Loading(memory) { m ->

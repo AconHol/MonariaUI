@@ -10,6 +10,8 @@ import ink.music.ui.theme.WashHost
 import ink.music.ui.theme.InkMorphTuning
 import ink.music.ui.theme.warmInkMorph
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 
 import ink.music.ui.theme.AppleEase
@@ -57,6 +59,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ink.music.core.model.PlaylistSummary
+import ink.music.core.model.AppError
 import ink.music.core.model.AppSettings
 import ink.music.core.model.PlaybackState
 import ink.music.core.model.RepeatMode
@@ -138,6 +142,11 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
     if (nav.top.inPlayer && settings.keepScreenOn) PlayerScreenAwake(backend, settings.keepScreenOnPaused)
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
     LaunchedEffect(Unit) { HeartMode.notes.collect { android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show() } }
+    // the music stopped for want of a network: say so (not again when the page is made anew)
+    LaunchedEffect(backend) {
+        backend.playback.state.map { it.error == AppError.Offline }.distinctUntilChanged().drop(1).filter { it }
+            .collect { android.widget.Toast.makeText(app, errorText(AppError.Offline), android.widget.Toast.LENGTH_SHORT).show() }
+    }
     LaunchedEffect(backend) { backend.downloads.exported.collect { android.widget.Toast.makeText(app, exportText(it), android.widget.Toast.LENGTH_SHORT).show() } }
     val eink = remember { EinkDevice.detect() }
     val full = remember { FullRefresh() }
@@ -161,8 +170,12 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
     // a page that leaves the stack forgets it, so opening it again starts from the top
     val keys = remember { KeyGroups() }; val focusMark = remember { FocusMark() }
     nav.forget = { r -> pageStates.removeState(r.toString()); pageKeep.drop(r.toString()); keys.left.remove(r.toString()) }
+    val work = rememberCoroutineScope()
+    remember(nav, work) { nav.work = work }
     val tv = remember { isTv(app) }
     val returning = remember(nav) { { nav.returned } }
+    remember(backend) { OwnCovers.all = backend.settings.covers.pictures.value }
+    LaunchedEffect(backend) { backend.settings.covers.pictures.collect { OwnCovers.all = it } }
     CompositionLocalProvider(LocalBackend provides backend, LocalNav provides nav, LocalFullRefresh provides full, LocalEinkInfo provides eink,
         LocalTv provides tv, LocalKeyGroups provides keys, LocalFocusMark provides focusMark,
         ink.music.ui.theme.LocalPageReturning provides returning, ink.music.ui.theme.LocalLegacyScreen provides (settings.legacyScreen || ink.music.ui.theme.glEffects),
@@ -183,11 +196,12 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
             val overscroll = remember(ink.theme, ink.instant) { InkOverscrollFactory(ink, overscrollScope) }
             CompositionLocalProvider(androidx.compose.foundation.LocalOverscrollFactory provides overscroll) {
             // back: closes a sheet, then goes back page by page, then from another tab's root to Home; only Home exits the app
-            BackHandler(enabled = nav.stack.size > 1 || nav.slip != null || nav.root != Route.Home || nav.sheetQueue || nav.sheetPast || nav.historyMenu != null || nav.playlistMenu != null || nav.menuTrack != null || nav.sheetQuality || nav.sheetSleep || nav.sheetSort || nav.sheetMode || nav.memoryTrack != null || nav.lyricShare != null) {
-                when { nav.slip != null -> nav.slip = null; nav.lyricShare != null -> nav.lyricShare = null; nav.historyMenu != null -> nav.historyMenu = null; nav.playlistMenu != null -> nav.playlistMenu = null; nav.menuTrack != null -> nav.menuTrack = null; nav.sheetQuality -> nav.sheetQuality = false; nav.sheetSleep -> nav.sheetSleep = false; nav.sheetMode -> nav.sheetMode = false
+            BackHandler(enabled = nav.stack.size > 1 || nav.picking != null || nav.pickInto != null || nav.slip != null || nav.root != Route.Home || nav.sheetQueue || nav.sheetPast || nav.historyMenu != null || nav.playlistMenu != null || nav.coverList != null || nav.menuTrack != null || nav.sheetQuality || nav.sheetSleep || nav.sheetSort || nav.sheetMode || nav.memoryTrack != null || nav.lyricShare != null) {
+                when { nav.pickInto != null -> nav.pickInto = null; nav.slip != null -> nav.slip = null; nav.lyricShare != null -> nav.lyricShare = null; nav.historyMenu != null -> nav.historyMenu = null; nav.playlistMenu != null -> nav.playlistMenu = null; nav.coverList != null -> nav.coverList = null; nav.menuTrack != null -> nav.menuTrack = null; nav.sheetQuality -> nav.sheetQuality = false; nav.sheetSleep -> nav.sheetSleep = false; nav.sheetMode -> nav.sheetMode = false
                     nav.sheetSort -> nav.sheetSort = false; nav.sortList != null -> nav.sortList = null
                     nav.memoryTrack != null -> nav.memoryTrack = null
-                    nav.sheetPast -> nav.sheetPast = false; nav.sheetQueue -> nav.sheetQueue = false; nav.stack.size > 1 -> nav.back(); else -> nav.tab(Route.Home) } }
+                    nav.sheetPast -> nav.sheetPast = false; nav.sheetQueue -> nav.sheetQueue = false
+                    nav.picking != null -> nav.picking?.stop(); nav.stack.size > 1 -> nav.back(); else -> nav.tab(Route.Home) } }
             // true screen (settings): A and C simulate the whole panel; D only its dot-matrix screen (ShellD)
             // the whole screen is recorded into a layer, so a theme switch can capture the old picture (ThemeSwitch)
             val shotLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
@@ -247,6 +261,12 @@ fun InkMusicApp(backend: Backend, nav: Nav = remember { Nav() }, entrance: Boole
                             PlaylistMenuSheet(request, nav) { if (lastList === request) lastList = null }
                         } }
                     }
+                    var lastInto by remember { mutableStateOf<PickInto?>(null) }
+                    nav.pickInto?.let { lastInto = it }
+                    SheetHost(nav.pickInto != null, onClose = { nav.pickInto = null }) { lastInto?.let { into -> key(into) { PickIntoSheet(into, onClose = { nav.pickInto = null }) } } }
+                    var lastCover by remember { mutableStateOf<PlaylistSummary?>(null) }
+                    nav.coverList?.let { lastCover = it }
+                    SheetHost(nav.coverList != null, onClose = { nav.coverList = null }) { lastCover?.let { ListCoverSheet(it, onClose = { nav.coverList = null }) } }
                     SheetHost(nav.sheetSleep, onClose = { nav.sheetSleep = false }) { SleepSheet(onClose = { nav.sheetSleep = false }) }
                     SheetHost(nav.sheetSort, onClose = { nav.sheetSort = false }) { LocalSortSheet(onClose = { nav.sheetSort = false }) }
                     var lastSort by remember { mutableLongStateOf(0) }
@@ -311,10 +331,11 @@ private fun PageBody(nav: Nav, r: Route) = when (r) {
     Route.LyricSources -> LyricSourcesPage(nav); Route.PanelWidth -> PanelWidthPage(nav)
     Route.LocalPlayback -> LocalPlaybackPage(nav)
     is Route.Versions -> VersionPage(nav,r)
+    is Route.LyricPick -> LyricPickPage(nav,r)
     is Route.CatalogSources -> CatalogSourcesPage(nav,r)
     Route.ListTools -> ListToolsPage(nav)
     Route.ImportPlaylist -> ListToolsPage(nav, importing = true)
-    Route.Sources -> SourcesPage(nav); is Route.SourceLog -> SourceLogPage(nav,r.id)
+    Route.Sources -> SourcesPage(nav); is Route.SourceLog -> SourceLogPage(nav,r.id); is Route.SourceVariables -> SourceVariablesPage(nav,r.id)
     Route.CrashLogs -> CrashLogPage(nav); is Route.CrashReport -> CrashReportPage(nav, r.id)
     Route.Local -> LocalPage(nav); Route.LocalSettings -> LocalSettingsPage(nav); Route.DownloadSettings -> DownloadSettingsPage(nav)
     is Route.LocalGroup -> LocalGroupPage(nav, r); is Route.SongInfo -> SongInfoPage(nav, r); is Route.CoverView -> CoverViewPage(nav, r)
@@ -635,6 +656,7 @@ internal fun TitleBarC(nav: Nav) {
                 Box(Modifier.background(ink.titleBar).padding(horizontal = 8.dp)) { Txt(shown.second, 13.sp, weight = FontWeight.Bold, maxLines = 1) }
             }
         }
+        Box(Modifier.fillMaxHeight().background(ink.titleBar), contentAlignment = Alignment.Center) { PickToggle(nav.picks[nav.top], 30.dp, 26.dp) }
         Refresh(nav.top, Modifier.fillMaxHeight().background(ink.titleBar).padding(horizontal = 3.dp), contentKey = { it::class }) { top -> Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
             when (top) {
                 Route.Home -> Box(Modifier.size(30.dp, 26.dp).tap { nav.tab(Route.Search) }, contentAlignment = Alignment.Center) { Icon(Ic.search) }
@@ -685,13 +707,13 @@ internal fun MiniPlayer(nav: Nav) {
             detectDragGestures(onDragStart = { dx = 0f; dy = 0f }, onDragEnd = {
                 val lim = 56.dp.toPx()
                 when {
-                    -dy > lim && -dy > kotlin.math.abs(dx) -> { if (ink.isC) CoverFlight.launch(t.album.coverUrl); nav.go(Route.Player) }
+                    -dy > lim && -dy > kotlin.math.abs(dx) -> { if (ink.isC) CoverFlight.launch(t.cover); nav.go(Route.Player) }
                     dx < -lim -> b.playback.next()
                     dx > lim -> b.playback.previous()
                 }
             }) { change, drag -> dx += drag.x; dy += drag.y; change.consume() }
         }
-        .tap { if (ink.isC) CoverFlight.launch(t.album.coverUrl); nav.go(Route.Player) }) {
+        .tap { if (ink.isC) CoverFlight.launch(t.cover); nav.go(Route.Player) }) {
         val sweep = rememberBufferSweep(st.isBuffering && st.isPlaying)
         Canvas(Modifier.fillMaxWidth().height(2.dp).live().graphicsLayer()) {
             drawRect(fg, size = Size(size.width * frac.value, size.height))
@@ -702,7 +724,7 @@ internal fun MiniPlayer(nav: Nav) {
         Row(Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             // the cover and the words refresh apart: only the cover carries the picture marker (a marked text area
             // stayed paper-white under true screen)
-            Box(Modifier.onGloballyPositioned { CoverFlight.miniRect = it.boundsInWindow() }) { Refresh(rememberArtTrack(t, 40.dp), picture = true, contentKey = { it.id }) { t -> Cover(t.album.coverUrl, 40.dp, playing = true) } }
+            Box(Modifier.onGloballyPositioned { CoverFlight.miniRect = it.boundsInWindow() }) { Refresh(rememberArtTrack(t, 40.dp), picture = true, contentKey = { it.id }) { t -> Cover(t.cover, 40.dp, playing = true) } }
             Spacer(Modifier.width(10.dp))
             Refresh(t, Modifier.weight(1f), contentKey = { it.id }) { t ->
                 Column { Txt(t.name, 13.sp, weight = FontWeight.SemiBold, color = fg, family = ink.headFont, modifier = Modifier.lyricScroll()); Txt(t.artistText, 11.sp, color = mu, modifier = Modifier.lyricScroll()) }
@@ -764,7 +786,7 @@ fun Faceplate(nav: Nav, modifier: Modifier = Modifier) {
         val horizontal = LocalWindow.current == WindowKind.Tablet
         val big = LocalWindow.current != WindowKind.Phone
         @Composable fun artText(m: Modifier) = Row(m, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.border(1.dp, ink.faceLine).padding(3.dp)) { Cover(t?.album?.coverUrl, if (big) 84.dp else 64.dp, saveable = true, playing = true) }
+            Box(Modifier.border(1.dp, ink.faceLine).padding(3.dp)) { Cover(t?.cover, if (big) 84.dp else 64.dp, saveable = true, playing = true) }
             Column(Modifier.weight(1f).height(if (big) 92.dp else 72.dp).border(1.dp, ink.faceLine).padding(horizontal = 10.dp), verticalArrangement = Arrangement.Center) {
                 Refresh(t, contentKey = { it?.id }) { t ->
                     Column {
@@ -810,7 +832,7 @@ fun Faceplate(nav: Nav, modifier: Modifier = Modifier) {
 internal fun FaceLyricOrSource(nav: Nav, st: PlaybackState) {
     val source = if (nav.top.inPlayer) "${st.context?.title ?: tx("播放队列")} · ${st.index + 1} / ${st.queue.size}" else null
     val line = if (source == null) currentLine(st) else null
-    val posS = rememberPosition(st)
+    val posS = rememberLyricPosition(st)
     Refresh<Any?>(source ?: line, contentKey = { if (it is ink.music.core.model.LyricLine) it.changeKey() else it ?: "" }) { v ->
         val m = Modifier.padding(top = 2.dp); val l = v as? ink.music.core.model.LyricLine
         if (l?.followed == true) SungLine(l, posS, 12.sp, m.followSung(l, posS), maxLines = lyricLines(), align = androidx.compose.ui.text.style.TextAlign.Start)
